@@ -2,6 +2,7 @@ import hmac
 import json
 import os
 import re
+import time as _time
 from datetime import datetime, date, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -95,13 +96,11 @@ CUSTOM_CSS = """
         color: #F3F4F6 !important;
         background-color: rgba(59, 130, 246, 0.10) !important;
     }
-    /* Unausgewählter Punkt */
     div[data-testid="stAppViewContainer"] div[data-testid="stRadio"] label[data-baseweb="radio"] > div:first-child {
         background-color: #16181C !important;
         border: 2px solid #4B5563 !important;
         box-shadow: none !important;
     }
-    /* Ausgewählter Tab + blauer Punkt mit weißem Pünktchen darin */
     div[data-testid="stAppViewContainer"] div[data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked),
     div[data-testid="stAppViewContainer"] div[data-testid="stRadio"] label[data-baseweb="radio"][aria-checked="true"] {
         background-color: rgba(59, 130, 246, 0.16) !important;
@@ -129,7 +128,7 @@ CUSTOM_CSS = """
         color: #F3F4F6;
     }
 
-    /* Eingabefelder in allen Masken (Aktuelle Ziele, Warum, Maßnahmen, Datum): Blau statt Rot */
+    /* Eingabefelder in allen Masken: Blau statt Rot */
     div[data-testid="stAppViewContainer"] div[data-baseweb="input"],
     div[data-testid="stAppViewContainer"] div[data-baseweb="base-input"],
     div[data-testid="stAppViewContainer"] div[data-baseweb="textarea"],
@@ -242,7 +241,7 @@ st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------------------
-# PASSWORD PROTECTION GATE
+# PASSWORD PROTECTION GATE (FAIL-CLOSED, KEIN PASSWORT IM QUELLCODE)
 # ---------------------------------------------------------------------------
 def require_authentication():
     if st.session_state.get("authenticated", False):
@@ -272,11 +271,14 @@ def require_authentication():
                 login_btn = st.form_submit_button("Entsperren", use_container_width=True)
 
             if login_btn:
-                expected_pw = str(st.secrets.get("APP_PASSWORD", "OmniLex"))
-                if hmac.compare_digest(pw_input, expected_pw):
+                expected_pw = str(st.secrets.get("APP_PASSWORD", "")).strip()
+                if not expected_pw:
+                    st.error("`APP_PASSWORD` ist in `st.secrets` nicht hinterlegt. Zugang gesperrt.")
+                elif hmac.compare_digest(pw_input, expected_pw):
                     st.session_state["authenticated"] = True
                     st.rerun()
                 else:
+                    _time.sleep(2.5)
                     st.error("Falsches Passwort.")
 
     st.stop()
@@ -292,7 +294,10 @@ def call_calendar_script(payload: dict) -> dict:
     script_url = str(st.secrets.get("CALENDAR_SCRIPT_URL", "")).strip()
     if not script_url or "HIER_DEINE" in script_url:
         return {"error": "Bitte hinterlege `CALENDAR_SCRIPT_URL` in `st.secrets`."}
-    payload["secret"] = str(st.secrets.get("APP_PASSWORD", "OmniLex"))
+    app_secret = str(st.secrets.get("APP_PASSWORD", "")).strip()
+    if not app_secret:
+        return {"error": "Bitte hinterlege `APP_PASSWORD` in `st.secrets`."}
+    payload["secret"] = app_secret
     try:
         resp = requests.post(script_url, json=payload, timeout=12)
         resp.raise_for_status()
