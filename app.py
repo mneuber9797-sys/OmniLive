@@ -1,6 +1,7 @@
 import hmac
 import json
 import os
+import time as _time
 from datetime import datetime, date, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -401,7 +402,7 @@ def check_collision(all_events: list[dict], start_dt: datetime, end_dt: datetime
 
 
 # ---------------------------------------------------------------------------
-# GEMINI NATURAL LANGUAGE PARSER
+# GEMINI NATURAL LANGUAGE PARSER (WITH AUTOMATIC 503 RETRY)
 # ---------------------------------------------------------------------------
 def parse_calendar_command_with_gemini(user_input: str, upcoming_events: list[dict]) -> dict:
     client = get_gemini_client()
@@ -409,6 +410,9 @@ def parse_calendar_command_with_gemini(user_input: str, upcoming_events: list[di
         return {"error": "Bitte hinterlege `GEMINI_API_KEY` in `st.secrets`."}
 
     now = datetime.now(TZ)
+    tz_offset = now.strftime("%z")
+    tz_formatted = f"{tz_offset[:3]}:{tz_offset[3:]}" if len(tz_offset) == 5 else "+01:00"
+
     events_summary = [
         {
             "id": ev["id"],
@@ -434,10 +438,10 @@ Analysiere die Eingabe und gib ausschließlich ein valides JSON-Objekt mit folge
   "intent": "wann" | "dann" | "create" | "update" | "delete" | "info",
   "title": "Titel des Termins (falls genannt, sonst 'Termin')",
   "duration_minutes": 60,
-  "search_start_iso": "YYYY-MM-DDTHH:MM:SS+01:00 (für 'wann': Beginn des Suchzeitraums)",
-  "search_end_iso": "YYYY-MM-DDTHH:MM:SS+01:00 (für 'wann': Ende des Suchzeitraums, standardmäßig +7 Tage)",
-  "target_start_iso": "YYYY-MM-DDTHH:MM:SS+01:00 (für 'dann', 'create' oder 'update')",
-  "target_end_iso": "YYYY-MM-DDTHH:MM:SS+01:00 (für 'dann', 'create' oder 'update')",
+  "search_start_iso": "YYYY-MM-DDTHH:MM:SS{tz_formatted} (für 'wann': Beginn des Suchzeitraums)",
+  "search_end_iso": "YYYY-MM-DDTHH:MM:SS{tz_formatted} (für 'wann': Ende des Suchzeitraums, standardmäßig +7 Tage)",
+  "target_start_iso": "YYYY-MM-DDTHH:MM:SS{tz_formatted} (für 'dann', 'create' oder 'update')",
+  "target_end_iso": "YYYY-MM-DDTHH:MM:SS{tz_formatted} (für 'dann', 'create' oder 'update')",
   "target_event_id": "ID eines bestehenden Termins bei 'update' oder 'delete', sonst null",
   "reply_text": "Kurze, präzise Bestätigung oder Antwort auf Deutsch"
 }}
@@ -450,18 +454,27 @@ Regeln:
 5. Möchte der Nutzer einen bestehenden Termin löschen/absagen: intent = "delete" und ordne die passende target_event_id zu.
 6. Bei allgemeinen Fragen zum Kalender: intent = "info".
 """
-    try:
-        response = client.models.generate_content(
-            model="gemini-3.8-flash",
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                temperature=0.1,
-            ),
-        )
-        return json.loads(response.text)
-    except Exception as exc:
-        return {"error": f"Gemini-Fehler: {exc}"}
+    last_err = None
+    for attempt in range(1, 4):
+        try:
+            response = client.models.generate_content(
+                model="gemini-3.8-flash",
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.1,
+                ),
+            )
+            return json.loads(response.text)
+        except Exception as exc:
+            last_err = exc
+            err_str = str(exc)
+            if ("503" in err_str or "UNAVAILABLE" in err_str) and attempt < 3:
+                _time.sleep(attempt * 2)
+                continue
+            break
+
+    return {"error": f"Gemini-Fehler: {last_err}"}
 
 
 # ---------------------------------------------------------------------------
