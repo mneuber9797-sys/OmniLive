@@ -232,7 +232,7 @@ require_authentication()
 
 
 # ---------------------------------------------------------------------------
-# GOOGLE CALENDAR APPS SCRIPT BRIDGE & GEMINI CLIENT
+# GOOGLE CALENDAR APPS SCRIPT BRIDGE
 # ---------------------------------------------------------------------------
 def call_calendar_script(payload: dict) -> dict:
     script_url = str(st.secrets.get("CALENDAR_SCRIPT_URL", "")).strip()
@@ -242,16 +242,12 @@ def call_calendar_script(payload: dict) -> dict:
     try:
         resp = requests.post(script_url, json=payload, timeout=12)
         resp.raise_for_status()
-        return resp.json()
+        data = resp.json()
+        if not isinstance(data, dict):
+            return {"error": f"Unerwartete Antwort vom Kalender-Skript: {data}"}
+        return data
     except Exception as exc:
         return {"error": f"Kalender-Verbindungsfehler: {exc}"}
-
-
-def get_gemini_client():
-    api_key = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
-    if not api_key:
-        return None
-    return genai.Client(api_key=api_key)
 
 
 def fetch_events(time_min: datetime, time_max: datetime) -> tuple[list[dict], str | None]:
@@ -309,7 +305,7 @@ def delete_calendar_event(event_id: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# SLOT CALCULATION & FORMATTING ENGINE (Wann? & Dann?)
+# SLOT CALCULATION & FORMATTING ENGINE
 # ---------------------------------------------------------------------------
 def fmt_hhmm(dt: datetime) -> str:
     return dt.strftime("%H.%MUhr")
@@ -342,7 +338,7 @@ def build_slot_proposal(slot_start: datetime, slot_end: datetime, all_events: li
         f"Danach: {danach_str}"
     )
     return {
-        "title": title or "Neuer Termin",
+        "title": title or "Termin",
         "start": slot_start,
         "end": slot_end,
         "formatted": formatted,
@@ -402,23 +398,43 @@ def check_collision(all_events: list[dict], start_dt: datetime, end_dt: datetime
 
 
 # ---------------------------------------------------------------------------
-# FAST LOCAL FALLBACK PARSER + GEMINI PARSER WITH MODEL FALLBACK
+# FAST LOCAL PARSER + ULTRA-LEAN GEMINI (thinking_level="low")
 # ---------------------------------------------------------------------------
-def local_fallback_parser(user_input: str, now: datetime) -> dict | None:
+WEEKDAY_MAP = {
+    "montag": 0,
+    "dienstag": 1,
+    "mittwoch": 2,
+    "donnerstag": 3,
+    "freitag": 4,
+    "samstag": 5,
+    "sonntag": 6,
+}
+
+
+def parse_input_locally(user_input: str, now: datetime) -> dict | None:
     text = user_input.strip()
     lower = text.lower()
 
-    # Dauer extrahieren (z.B. "70 Min", "1.5 Std", Standard 60 Min)
-    duration_min = 60
-    dur_min_match = re.search(r"(\d+)\s*(?:min|minuten)\b", lower)
-    dur_hr_match = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:std|stunde|stunden)\b", lower)
-    if dur_min_match:
-        duration_min = int(dur_min_match.group(1))
-    elif dur_hr_match:
-        duration_min = int(float(dur_hr_match.group(1).replace(",", ".")) * 60)
+    # Komplexe Änderungen/Löschungen an Gemini übergeben
+    if any(w in lower for w in ["lösch", "absag", "entfern", "stornier", "verschieb", "änder"]):
+        return None
 
-    # Datum extrahieren
+    # 1. Dauer erkennen (Standard: 60 Min)
+    duration_min = 60
+    has_duration = False
+    m_min = re.search(r"\b(\d+)\s*(?:min|minuten)\b", lower)
+    m_hr = re.search(r"\b(\d+(?:[.,]\d+)?)\s*(?:std|stunde|stunden)\b", lower)
+    if m_min:
+        duration_min = int(m_min.group(1))
+        has_duration = True
+    elif m_hr:
+        duration_min = int(float(m_hr.group(1).replace(",", ".")) * 60)
+        has_duration = True
+
+    # 2. Konkretes Datum erkennen
     target_date = None
+    is_next_week = "nächste woche" in lower
+
     if "übermorgen" in lower:
         target_date = (now + timedelta(days=2)).date()
     elif "morgen" in lower:
@@ -426,185 +442,209 @@ def local_fallback_parser(user_input: str, now: datetime) -> dict | None:
     elif "heute" in lower:
         target_date = now.date()
     else:
-        date_match = re.search(r"\b(\d{1,2})\.(\d{1,2})\.(?:(\d{2,4}))?\b|\b(\d{1,2})\.(\d{1,2})\b", text)
-        if date_match:
-            if date_match.group(1):
-                day_val = int(date_match.group(1))
-                mon_val = int(date_match.group(2))
-                yr_raw = date_match.group(3)
+        for wd_name, wd_idx in WEEKDAY_MAP.items():
+            if re.search(rf"\b{wd_name}\b", lower):
+                delta_days = (wd_idx - now.weekday()) % 7
+                if delta_days == 0 and is_next_week:
+                    delta_days = 7
+                elif is_next_week and delta_days < 7:
+                    delta_days += 7
+                target_date = (now + timedelta(days=delta_days)).date()
+                break
+
+    if target_date is None:
+        m_date = re.search(r"\b(\d{1,2})\.(\d{1,2})\.(?:(\d{2,4}))?\b|\b(\d{1,2})\.(\d{1,2})\b", text)
+        if m_date:
+            if m_date.group(1):
+                d_val, mo_val, y_raw = int(m_date.group(1)), int(m_date.group(2)), m_date.group(3)
             else:
-                day_val = int(date_match.group(4))
-                mon_val = int(date_match.group(5))
-                yr_raw = None
-            yr_val = now.year
-            if yr_raw:
-                yr_val = int(yr_raw) if len(yr_raw) == 4 else 2000 + int(yr_raw)
+                d_val, mo_val, y_raw = int(m_date.group(4)), int(m_date.group(5)), None
+            y_val = now.year if not y_raw else (int(y_raw) if len(y_raw) == 4 else 2000 + int(y_raw))
             try:
-                candidate_d = date(yr_val, mon_val, day_val)
-                if not yr_raw and candidate_d < (now.date() - timedelta(days=30)):
-                    candidate_d = date(yr_val + 1, mon_val, day_val)
-                target_date = candidate_d
+                cand = date(y_val, mo_val, d_val)
+                if not y_raw and cand < (now.date() - timedelta(days=30)):
+                    cand = date(y_val + 1, mo_val, d_val)
+                target_date = cand
             except ValueError:
                 target_date = None
 
-    # Uhrzeit extrahieren (z.B. "15:30", "15.30", "10 Uhr")
+    # 3. Konkrete Uhrzeit erkennen (verwechselt kein Datum 02.12 mit einer Uhrzeit)
     target_time = None
-    time_match = re.search(r"\b([01]?\d|2[0-3])[:.]([0-5]\d)\b|\b([01]?\d|2[0-3])\s*uhr\b", lower)
-    if time_match:
-        if time_match.group(1) is not None:
-            target_time = time(int(time_match.group(1)), int(time_match.group(2)))
-        else:
-            target_time = time(int(time_match.group(3)), 0)
+    m_time = re.search(
+        r"\b([01]?\d|2[0-3]):([0-5]\d)\s*(?:uhr)?\b"
+        r"|\b([01]?\d|2[0-3])\.([0-5]\d)\s*uhr\b"
+        r"|\bum\s+([01]?\d|2[0-3])(?:[:.]([0-5]\d))?\b"
+        r"|\b([01]?\d|2[0-3])\s*uhr\b",
+        lower,
+    )
+    if m_time:
+        if m_time.group(1) is not None:
+            target_time = time(int(m_time.group(1)), int(m_time.group(2)))
+        elif m_time.group(3) is not None:
+            target_time = time(int(m_time.group(3)), int(m_time.group(4)))
+        elif m_time.group(5) is not None:
+            target_time = time(int(m_time.group(5)), int(m_time.group(6) or 0))
+        elif m_time.group(7) is not None:
+            target_time = time(int(m_time.group(7)), 0)
 
-    # Titel bereinigen
-    cleaned = re.sub(r"^(?:wann\??|dann\??|trage|erstelle|buche)\s*", "", text, flags=re.IGNORECASE)
+    # 4. Aktivität / Titel sauber freistellen
+    cleaned = re.sub(r"^(?:wann\??|dann\??|trage|erstelle|buche|plane)\s*", "", text, flags=re.IGNORECASE)
     cleaned = re.sub(r"\b\d{1,2}\.\d{1,2}\.(?:\d{2,4})?\b|\b\d{1,2}\.\d{1,2}\b", "", cleaned)
-    cleaned = re.sub(r"\b(?:[01]?\d|2[0-3])[:.][0-5]\d\b|\b(?:[01]?\d|2[0-3])\s*uhr\b", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(
+        r"\b(?:[01]?\d|2[0-3]):[0-5]\d\s*(?:uhr)?\b|\b(?:[01]?\d|2[0-3])\.[0-5]\d\s*uhr\b|\bum\s+(?:[01]?\d|2[0-3])(?:[:.][0-5]\d)?\b|\b(?:[01]?\d|2[0-3])\s*uhr\b",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
     cleaned = re.sub(r"\b\d+\s*(?:min|minuten)\b|\b\d+(?:[.,]\d+)?\s*(?:std|stunde|stunden)\b", "", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"\b(?:heute|morgen|übermorgen|diese woche|nächste woche|am|um|für|ein|bitte)\b", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(
+        r"\b(?:heute|morgen|übermorgen|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|diese woche|nächste woche|am|um|für|ein|bitte)\b",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
     title = re.sub(r"\s+", " ", cleaned).strip(" ,.-:!?") or "Termin"
 
-    if lower.startswith("wann"):
-        if target_date:
+    # OPTION 2: Konkrete Uhrzeit (+ Datum) angegeben -> Prüfen & Bestätigen oder Alternativen
+    if target_time is not None:
+        if target_date is None:
+            cand_dt = datetime.combine(now.date(), target_time, tzinfo=TZ)
+            target_date = now.date() if cand_dt > now else (now + timedelta(days=1)).date()
+        t_start = datetime.combine(target_date, target_time, tzinfo=TZ)
+        t_end = t_start + timedelta(minutes=duration_min)
+        return {
+            "modus": "option2",
+            "titel": title,
+            "dauer_min": duration_min,
+            "target_start": t_start,
+            "target_end": t_end,
+        }
+
+    # OPTION 1: Zeitdauer und/oder Aktivität/Tag ohne Uhrzeit -> 3 freie Vorschläge ausgeben
+    if has_duration or target_date is not None or is_next_week or lower.startswith("wann") or len(title) >= 2:
+        if target_date is not None:
             s_start = datetime.combine(target_date, time(0, 0), tzinfo=TZ)
             if s_start < now:
                 s_start = now
             s_end = datetime.combine(target_date, time(23, 59), tzinfo=TZ)
-        elif "nächste woche" in lower:
-            days_until_mon = (7 - now.weekday()) % 7 or 7
-            next_mon = (now + timedelta(days=days_until_mon)).date()
+        elif is_next_week:
+            days_mon = (7 - now.weekday()) % 7 or 7
+            next_mon = (now + timedelta(days=days_mon)).date()
             s_start = datetime.combine(next_mon, time(0, 0), tzinfo=TZ)
             s_end = datetime.combine(next_mon + timedelta(days=6), time(23, 59), tzinfo=TZ)
         else:
             s_start = now
-            s_end = now + timedelta(days=7)
+            s_end = now + timedelta(days=14)
         return {
-            "intent": "wann",
-            "title": title,
-            "duration_minutes": duration_min,
-            "search_start_iso": s_start.isoformat(),
-            "search_end_iso": s_end.isoformat(),
-        }
-
-    if lower.startswith("dann") and target_date and target_time:
-        t_start = datetime.combine(target_date, target_time, tzinfo=TZ)
-        t_end = t_start + timedelta(minutes=duration_min)
-        return {
-            "intent": "dann",
-            "title": title,
-            "duration_minutes": duration_min,
-            "target_start_iso": t_start.isoformat(),
-            "target_end_iso": t_end.isoformat(),
-        }
-
-    if any(k in lower for k in ["trage", "erstelle", "buche"]) and target_date and target_time:
-        t_start = datetime.combine(target_date, target_time, tzinfo=TZ)
-        t_end = t_start + timedelta(minutes=duration_min)
-        return {
-            "intent": "create",
-            "title": title,
-            "duration_minutes": duration_min,
-            "target_start_iso": t_start.isoformat(),
-            "target_end_iso": t_end.isoformat(),
+            "modus": "option1",
+            "titel": title,
+            "dauer_min": duration_min,
+            "search_start": s_start,
+            "search_end": s_end,
         }
 
     return None
 
 
-def get_candidate_gemini_models(client) -> list[str]:
-    if "gemini_models_cache" in st.session_state:
-        return st.session_state["gemini_models_cache"]
-
-    preferred = ["gemini-3.8-flash"]
-    try:
-        discovered = []
-        for m in client.models.list():
-            name = getattr(m, "name", "")
-            short = name.replace("models/", "")
-            methods = getattr(m, "supported_actions", None) or getattr(m, "supported_generation_methods", None) or []
-            if "flash" in short and "2.5-flash" not in short and "3.8-flash" != short:
-                if not methods or "generateContent" in methods:
-                    discovered.append(short)
-        preferred.extend(discovered[:2])
-    except Exception:
-        pass
-
-    st.session_state["gemini_models_cache"] = preferred
-    return preferred
-
-
-def parse_calendar_command_with_gemini(user_input: str, upcoming_events: list[dict]) -> dict:
+def parse_with_minimal_gemini(user_input: str, upcoming_events: list[dict]) -> dict:
     now = datetime.now(TZ)
-    client = get_gemini_client()
-    if client is None:
-        fallback = local_fallback_parser(user_input, now)
-        return fallback if fallback else {"error": "Bitte hinterlege `GEMINI_API_KEY` in `st.secrets`."}
+    fast = parse_input_locally(user_input, now)
+    if fast is not None:
+        return fast
 
-    tz_offset = now.strftime("%z")
-    tz_formatted = f"{tz_offset[:3]}:{tz_offset[3:]}" if len(tz_offset) == 5 else "+01:00"
+    api_key = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
+    if not api_key:
+        return {"error": "Bitte hinterlege `GEMINI_API_KEY` in `st.secrets`."}
 
-    events_summary = [
-        {
-            "id": ev["id"],
-            "summary": ev["summary"],
-            "start": ev["start"].isoformat(),
-            "end": ev["end"].isoformat(),
-        }
-        for ev in upcoming_events[:50]
+    client = genai.Client(api_key=api_key)
+    short_events = [
+        {"id": ev["id"], "titel": ev["summary"], "datum": ev["start"].strftime("%Y-%m-%d"), "uhrzeit": ev["start"].strftime("%H:%M")}
+        for ev in upcoming_events[:25]
     ]
 
-    prompt = f"""
-Du bist der KI-Kalenderassistent der App OmniLive.
-Aktuelles Datum und Uhrzeit (Europe/Berlin): {now.strftime('%Y-%m-%d %H:%M (%A)')}.
+    prompt = (
+        f"Heute: {now.strftime('%Y-%m-%d %H:%M (%A)')}.\n"
+        f"Termine: {json.dumps(short_events, ensure_ascii=False)}\n"
+        f"Eingabe: \"{user_input}\"\n"
+        "Antworte als JSON: "
+        '{"modus":"option1|option2|update|delete|info","titel":"...","datum":"YYYY-MM-DD oder null",'
+        '"uhrzeit":"HH:MM oder null","dauer_min":60,"event_id":"ID oder null","antwort":"Kurzer Text"}\n'
+        "Regel: Ohne Uhrzeit -> option1. Mit Datum+Uhrzeit -> option2."
+    )
 
-Bestehende Termine in den nächsten Tagen:
-{json.dumps(events_summary, ensure_ascii=False)}
+    try:
+        gen_config = types.GenerateContentConfig(
+            response_mime_type="application/json",
+            temperature=0.0,
+            thinking_config=types.ThinkingConfig(thinking_level="low"),
+        )
+    except Exception:
+        gen_config = types.GenerateContentConfig(
+            response_mime_type="application/json",
+            temperature=0.0,
+        )
 
-Nutzereingabe:
-"{user_input}"
+    try:
+        resp = client.models.generate_content(
+            model="gemini-3.8-flash",
+            contents=prompt,
+            config=gen_config,
+        )
+        raw = json.loads(resp.text)
+        if isinstance(raw, list) and raw:
+            raw = raw[0]
 
-Analysiere die Eingabe und gib ausschließlich ein valides JSON-Objekt mit folgender Struktur zurück:
-{{
-  "intent": "wann" | "dann" | "create" | "update" | "delete" | "info",
-  "title": "Titel des Termins (falls genannt, sonst 'Termin')",
-  "duration_minutes": 60,
-  "search_start_iso": "YYYY-MM-DDTHH:MM:SS{tz_formatted} (für 'wann': Beginn des Suchzeitraums)",
-  "search_end_iso": "YYYY-MM-DDTHH:MM:SS{tz_formatted} (für 'wann': Ende des Suchzeitraums, standardmäßig +7 Tage)",
-  "target_start_iso": "YYYY-MM-DDTHH:MM:SS{tz_formatted} (für 'dann', 'create' oder 'update')",
-  "target_end_iso": "YYYY-MM-DDTHH:MM:SS{tz_formatted} (für 'dann', 'create' oder 'update')",
-  "target_event_id": "ID eines bestehenden Termins bei 'update' oder 'delete', sonst null",
-  "reply_text": "Kurze, präzise Bestätigung oder Antwort auf Deutsch"
-}}
+        modus = raw.get("modus", "info")
+        titel = raw.get("titel") or "Termin"
+        dauer = int(raw.get("dauer_min") or 60)
+        d_str = raw.get("datum")
+        t_str = raw.get("uhrzeit")
 
-Regeln:
-1. Beginnt die Eingabe mit 'Wann?' (oder fragt nach freien Terminvorschlägen): intent = "wann". Extrahiere die gewünschte Dauer in Minuten (Standard 60) und den Zeitraum (falls kein Datum genannt ist: ab jetzt bis in 7 Tagen).
-2. Beginnt die Eingabe mit 'Dann?' (oder prüft ein konkretes Datum + Uhrzeit + Dauer): intent = "dann". Setze target_start_iso und target_end_iso exakt.
-3. Möchte der Nutzer einen Termin direkt eintragen: intent = "create".
-4. Möchte der Nutzer einen bestehenden Termin verschieben/umbenennen: intent = "update" und ordne die passende target_event_id aus der Terminliste zu.
-5. Möchte der Nutzer einen bestehenden Termin löschen/absagen: intent = "delete" und ordne die passende target_event_id zu.
-6. Bei allgemeinen Fragen zum Kalender: intent = "info".
-"""
-    last_err = None
-    for model_name in get_candidate_gemini_models(client):
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.1,
-                ),
-            )
-            return json.loads(response.text)
-        except Exception as exc:
-            last_err = exc
-            continue
+        parsed_d = date.fromisoformat(d_str) if d_str else None
+        parsed_t = time.fromisoformat(t_str) if t_str else None
 
-    fallback = local_fallback_parser(user_input, now)
-    if fallback:
-        return fallback
-
-    return {"error": f"Gemini-Fehler: {last_err}"}
+        if modus == "option2" and parsed_t:
+            use_d = parsed_d or now.date()
+            t_start = datetime.combine(use_d, parsed_t, tzinfo=TZ)
+            return {
+                "modus": "option2",
+                "titel": titel,
+                "dauer_min": dauer,
+                "target_start": t_start,
+                "target_end": t_start + timedelta(minutes=dauer),
+            }
+        if modus == "option1":
+            s_start = datetime.combine(parsed_d, time(0, 0), tzinfo=TZ) if parsed_d else now
+            if s_start < now:
+                s_start = now
+            s_end = datetime.combine(parsed_d, time(23, 59), tzinfo=TZ) if parsed_d else now + timedelta(days=14)
+            return {
+                "modus": "option1",
+                "titel": titel,
+                "dauer_min": dauer,
+                "search_start": s_start,
+                "search_end": s_end,
+            }
+        if modus == "update":
+            new_start = datetime.combine(parsed_d, parsed_t, tzinfo=TZ) if (parsed_d and parsed_t) else None
+            new_end = (new_start + timedelta(minutes=dauer)) if new_start else None
+            return {
+                "modus": "update",
+                "titel": titel,
+                "event_id": raw.get("event_id"),
+                "target_start": new_start,
+                "target_end": new_end,
+                "antwort": raw.get("antwort", "Termin aktualisiert."),
+            }
+        if modus == "delete":
+            return {
+                "modus": "delete",
+                "event_id": raw.get("event_id"),
+                "antwort": raw.get("antwort", "Termin gelöscht."),
+            }
+        return {"modus": "info", "antwort": raw.get("antwort") or "Verstanden."}
+    except Exception as exc:
+        return {"error": f"Gemini-Fehler: {exc}"}
 
 
 # ---------------------------------------------------------------------------
@@ -657,7 +697,10 @@ def save_history(history: list[dict]):
 # SESSION STATE INITIALIZATION
 # ---------------------------------------------------------------------------
 if "cal_status_msg" not in st.session_state:
-    st.session_state["cal_status_msg"] = "Bereit. Nutze Freitext, `Wann? <Dauer/Zeitraum>` oder `Dann? <Datum Uhrzeit Dauer>`."
+    st.session_state["cal_status_msg"] = (
+        "Bereit. **Option 1:** z. B. `70 Min Kundentermin am 02.12` (Vorschläge) · "
+        "**Option 2:** z. B. `02.12 15:30 60 Min Kundentermin` (Bestätigung / Alternativen)."
+    )
 if "cal_proposals" not in st.session_state:
     st.session_state["cal_proposals"] = []
 if "cal_confirm_candidate" not in st.session_state:
@@ -695,131 +738,102 @@ if active_layer == "Kalender":
         with in_col:
             user_cmd = st.text_input(
                 "Eingabe",
-                placeholder="z.B. Wann? 70 Min am 02.12  |  Dann? 02.12 15:30 60 Min Kundentermin  |  Trage morgen 10 Uhr Call ein",
+                placeholder="Option 1: 70 Min Kundentermin am 02.12  |  Option 2: 02.12 15:30 60 Min Kundentermin",
                 label_visibility="collapsed",
             )
         with btn_col:
             submitted = st.form_submit_button("Senden", use_container_width=True)
 
-    if submitted and user_cmd.strip():
-        now = datetime.now(TZ)
-        events, cal_err = fetch_events(now - timedelta(days=1), now + timedelta(days=60))
-        if cal_err:
-            st.session_state["cal_status_msg"] = f"⚠️ {cal_err}"
-            st.session_state["cal_proposals"] = []
-            st.session_state["cal_confirm_candidate"] = None
+    if submitted:
+        clean_cmd = (user_cmd or "").strip()
+        if not clean_cmd:
+            st.session_state["cal_status_msg"] = "Bitte gib zuerst eine Aktivität mit Dauer oder einen konkreten Termin ein."
         else:
-            st.session_state["cal_all_events_cache"] = events
-            parsed = parse_calendar_command_with_gemini(user_cmd.strip(), events)
-
-            if "error" in parsed:
-                st.session_state["cal_status_msg"] = f"⚠️ {parsed['error']}"
-                st.session_state["cal_proposals"] = []
-                st.session_state["cal_confirm_candidate"] = None
-            else:
-                intent = parsed.get("intent", "info")
-                title = parsed.get("title") or "Termin"
-                duration_min = int(parsed.get("duration_minutes") or 60)
-
-                if intent == "wann":
-                    s_start = (
-                        datetime.fromisoformat(parsed["search_start_iso"]).astimezone(TZ)
-                        if parsed.get("search_start_iso")
-                        else now
-                    )
-                    s_end = (
-                        datetime.fromisoformat(parsed["search_end_iso"]).astimezone(TZ)
-                        if parsed.get("search_end_iso")
-                        else now + timedelta(days=7)
-                    )
-                    slots = find_next_free_slots(events, s_start, s_end, duration_min, title, count=3)
-                    st.session_state["cal_proposals"] = slots
-                    st.session_state["cal_confirm_candidate"] = None
-                    if slots:
-                        st.session_state["cal_status_msg"] = f"Drei nächste freie Zeitfenster ({duration_min} Min.) – klicke ✓ zum Buchen:"
-                    else:
-                        st.session_state["cal_status_msg"] = "Im gewünschten Zeitraum wurden keine drei freien Zeitfenster gefunden."
-
-                elif intent == "dann":
-                    t_start = datetime.fromisoformat(parsed["target_start_iso"]).astimezone(TZ)
-                    t_end = (
-                        datetime.fromisoformat(parsed["target_end_iso"]).astimezone(TZ)
-                        if parsed.get("target_end_iso")
-                        else t_start + timedelta(minutes=duration_min)
-                    )
-                    dur = int((t_end - t_start).total_seconds() // 60) or duration_min
-                    conflicts = check_collision(events, t_start, t_end)
-                    if conflicts:
-                        alts = find_next_free_slots(events, t_start, t_start + timedelta(days=14), dur, title, count=3)
-                        st.session_state["cal_proposals"] = alts
-                        st.session_state["cal_confirm_candidate"] = None
-                        conflict_names = ", ".join(c["summary"] for c in conflicts)
-                        st.session_state["cal_status_msg"] = (
-                            f"Überschneidung mit: {conflict_names}. Hier sind drei passende Alternativen:"
-                        )
-                    else:
-                        candidate = build_slot_proposal(t_start, t_end, events, title)
-                        st.session_state["cal_confirm_candidate"] = candidate
-                        st.session_state["cal_proposals"] = []
-                        st.session_state["cal_status_msg"] = "Der gewünschte Zeitraum ist frei. Möchtest du diesen Termin bestätigen?"
-
-                elif intent == "create":
-                    t_start = datetime.fromisoformat(parsed["target_start_iso"]).astimezone(TZ)
-                    t_end = (
-                        datetime.fromisoformat(parsed["target_end_iso"]).astimezone(TZ)
-                        if parsed.get("target_end_iso")
-                        else t_start + timedelta(minutes=duration_min)
-                    )
-                    res = create_calendar_event(title, t_start, t_end)
+            with st.spinner("Prüfe Kalender ..."):
+                now = datetime.now(TZ)
+                events, cal_err = fetch_events(now - timedelta(days=1), now + timedelta(days=60))
+                if cal_err:
+                    st.session_state["cal_status_msg"] = f"⚠️ {cal_err}"
                     st.session_state["cal_proposals"] = []
                     st.session_state["cal_confirm_candidate"] = None
-                    if "error" in res:
-                        st.session_state["cal_status_msg"] = f"⚠️ {res['error']}"
-                    else:
-                        st.session_state["cal_status_msg"] = (
-                            f"✓ Eingetragen: **{title}** am {t_start.strftime('%d.%m.%Y')} ({fmt_hhmm(t_start)} – {fmt_hhmm(t_end)})."
-                        )
-
-                elif intent == "update":
-                    ev_id = parsed.get("target_event_id")
-                    if not ev_id:
-                        st.session_state["cal_status_msg"] = "Kein passender bestehender Termin zum Ändern gefunden."
-                    else:
-                        t_start = (
-                            datetime.fromisoformat(parsed["target_start_iso"]).astimezone(TZ)
-                            if parsed.get("target_start_iso")
-                            else None
-                        )
-                        t_end = (
-                            datetime.fromisoformat(parsed["target_end_iso"]).astimezone(TZ)
-                            if parsed.get("target_end_iso")
-                            else None
-                        )
-                        res = update_calendar_event(ev_id, parsed.get("title"), t_start, t_end)
-                        st.session_state["cal_proposals"] = []
-                        st.session_state["cal_confirm_candidate"] = None
-                        if "error" in res:
-                            st.session_state["cal_status_msg"] = f"⚠️ {res['error']}"
-                        else:
-                            st.session_state["cal_status_msg"] = f"✓ Aktualisiert: {parsed.get('reply_text', 'Termin geändert.')}"
-
-                elif intent == "delete":
-                    ev_id = parsed.get("target_event_id")
-                    if not ev_id:
-                        st.session_state["cal_status_msg"] = "Kein passender Termin zum Austragen gefunden."
-                    else:
-                        res = delete_calendar_event(ev_id)
-                        st.session_state["cal_proposals"] = []
-                        st.session_state["cal_confirm_candidate"] = None
-                        if "error" in res:
-                            st.session_state["cal_status_msg"] = f"⚠️ {res['error']}"
-                        else:
-                            st.session_state["cal_status_msg"] = f"✓ Ausgetragen: {parsed.get('reply_text', 'Termin gelöscht.')}"
-
                 else:
-                    st.session_state["cal_proposals"] = []
-                    st.session_state["cal_confirm_candidate"] = None
-                    st.session_state["cal_status_msg"] = parsed.get("reply_text", "Verstanden.")
+                    st.session_state["cal_all_events_cache"] = events
+                    parsed = parse_with_minimal_gemini(clean_cmd, events)
+
+                    if "error" in parsed:
+                        st.session_state["cal_status_msg"] = f"⚠️ {parsed['error']}"
+                        st.session_state["cal_proposals"] = []
+                        st.session_state["cal_confirm_candidate"] = None
+                    else:
+                        modus = parsed.get("modus", "info")
+                        titel = parsed.get("titel") or "Termin"
+                        dauer = int(parsed.get("dauer_min") or 60)
+
+                        if modus == "option1":
+                            s_start = parsed.get("search_start") or now
+                            s_end = parsed.get("search_end") or (now + timedelta(days=14))
+                            slots = find_next_free_slots(events, s_start, s_end, dauer, titel, count=3)
+                            st.session_state["cal_proposals"] = slots
+                            st.session_state["cal_confirm_candidate"] = None
+                            if slots:
+                                st.session_state["cal_status_msg"] = (
+                                    f"Drei passende Zeitfenster für **{titel}** ({dauer} Min.) – klicke ✓ zum Buchen:"
+                                )
+                            else:
+                                st.session_state["cal_status_msg"] = (
+                                    f"Im gewünschten Zeitraum wurden keine freien {dauer}-Minuten-Fenster gefunden."
+                                )
+
+                        elif modus == "option2":
+                            t_start = parsed["target_start"]
+                            t_end = parsed["target_end"]
+                            conflicts = check_collision(events, t_start, t_end)
+                            if conflicts:
+                                alts = find_next_free_slots(events, t_start, t_start + timedelta(days=14), dauer, titel, count=3)
+                                st.session_state["cal_proposals"] = alts
+                                st.session_state["cal_confirm_candidate"] = None
+                                conflict_names = ", ".join(c["summary"] for c in conflicts)
+                                st.session_state["cal_status_msg"] = (
+                                    f"Überschneidung mit: **{conflict_names}**. Hier sind drei passende Alternativen:"
+                                )
+                            else:
+                                candidate = build_slot_proposal(t_start, t_end, events, titel)
+                                st.session_state["cal_confirm_candidate"] = candidate
+                                st.session_state["cal_proposals"] = []
+                                st.session_state["cal_status_msg"] = (
+                                    f"Der Zeitraum für **{titel}** ist frei. Möchtest du diesen Termin bestätigen?"
+                                )
+
+                        elif modus == "update":
+                            ev_id = parsed.get("event_id")
+                            if not ev_id:
+                                st.session_state["cal_status_msg"] = "Kein passender bestehender Termin zum Ändern gefunden."
+                            else:
+                                res = update_calendar_event(ev_id, titel, parsed.get("target_start"), parsed.get("target_end"))
+                                st.session_state["cal_proposals"] = []
+                                st.session_state["cal_confirm_candidate"] = None
+                                if "error" in res:
+                                    st.session_state["cal_status_msg"] = f"⚠️ {res['error']}"
+                                else:
+                                    st.session_state["cal_status_msg"] = f"✓ {parsed.get('antwort', 'Termin geändert.')}"
+
+                        elif modus == "delete":
+                            ev_id = parsed.get("event_id")
+                            if not ev_id:
+                                st.session_state["cal_status_msg"] = "Kein passender Termin zum Austragen gefunden."
+                            else:
+                                res = delete_calendar_event(ev_id)
+                                st.session_state["cal_proposals"] = []
+                                st.session_state["cal_confirm_candidate"] = None
+                                if "error" in res:
+                                    st.session_state["cal_status_msg"] = f"⚠️ {res['error']}"
+                                else:
+                                    st.session_state["cal_status_msg"] = f"✓ {parsed.get('antwort', 'Termin gelöscht.')}"
+
+                        else:
+                            st.session_state["cal_proposals"] = []
+                            st.session_state["cal_confirm_candidate"] = None
+                            st.session_state["cal_status_msg"] = parsed.get("antwort", "Verstanden.")
 
     with st.container(border=True):
         st.markdown(st.session_state["cal_status_msg"])
@@ -830,7 +844,7 @@ if active_layer == "Kalender":
             with c_text:
                 st.markdown(f'<div class="slot-card">{cand["formatted"]}</div>', unsafe_allow_html=True)
             with c_ok:
-                if st.button("✓", key="confirm_dann_btn", help="Termin eintragen", use_container_width=True):
+                if st.button("✓", key="confirm_opt2_btn", help="Termin eintragen", use_container_width=True):
                     res = create_calendar_event(cand["title"], cand["start"], cand["end"])
                     if "error" in res:
                         st.session_state["cal_status_msg"] = f"⚠️ {res['error']}"
@@ -841,7 +855,7 @@ if active_layer == "Kalender":
                         st.session_state["cal_confirm_candidate"] = None
                     st.rerun()
             with c_no:
-                if st.button("✕", key="reject_dann_btn", help="Ablehnen & 3 Alternativen anzeigen", use_container_width=True):
+                if st.button("✕", key="reject_opt2_btn", help="Ablehnen & 3 Alternativen anzeigen", use_container_width=True):
                     dur = int((cand["end"] - cand["start"]).total_seconds() // 60)
                     events = st.session_state.get("cal_all_events_cache", [])
                     alts = find_next_free_slots(
