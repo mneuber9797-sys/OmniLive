@@ -6,12 +6,10 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import plotly.graph_objects as go
+import requests
 import streamlit as st
 from google import genai
 from google.genai import types
-from google.oauth2 import credentials as oauth_credentials
-from google.oauth2 import service_account
-from googleapiclient.discovery import build
 
 # ---------------------------------------------------------------------------
 # PAGE CONFIG & ANTHRACITE THEME STYLING
@@ -37,7 +35,6 @@ LIFE_AREAS = [
 
 CUSTOM_CSS = """
 <style>
-    /* Global Anthracite Palette */
     :root {
         --bg-main: #16181C;
         --bg-card: #1E2025;
@@ -53,7 +50,6 @@ CUSTOM_CSS = """
         color: #F3F4F6;
     }
 
-    /* Hide default Streamlit chrome */
     #MainMenu, footer, header {visibility: hidden;}
     .block-container {
         padding-top: 1.6rem;
@@ -61,7 +57,6 @@ CUSTOM_CSS = """
         max-width: 1180px;
     }
 
-    /* Brand Header */
     .omnilive-brand {
         font-size: 1.65rem;
         font-weight: 700;
@@ -80,7 +75,6 @@ CUSTOM_CSS = """
         display: inline-block;
     }
 
-    /* Top Navigation Radio styled as sleek pills */
     div[data-testid="stRadio"] > div {
         flex-direction: row;
         gap: 0.5rem;
@@ -115,7 +109,6 @@ CUSTOM_CSS = """
         display: none;
     }
 
-    /* Minimalist Calendar Input & Response Window */
     .slot-card {
         background-color: #262930;
         border: 1px solid #323742;
@@ -127,7 +120,6 @@ CUSTOM_CSS = """
         color: #F3F4F6;
     }
 
-    /* Text inputs & forms */
     .stTextInput > div > div > input,
     .stTextArea > div > div > textarea {
         background-color: #1E2025 !important;
@@ -141,7 +133,6 @@ CUSTOM_CSS = """
         box-shadow: none !important;
     }
 
-    /* Buttons */
     .stButton > button {
         background-color: #262930;
         color: #F3F4F6;
@@ -156,7 +147,6 @@ CUSTOM_CSS = """
         color: #FFFFFF;
     }
 
-    /* Life Area Horizontal Rows */
     .area-row {
         background-color: #1E2025;
         border: 1px solid #2E323B;
@@ -187,7 +177,6 @@ CUSTOM_CSS = """
         }
     }
 
-    /* Divider */
     hr {
         border-color: #2A2E37 !important;
         margin: 1.1rem 0 !important;
@@ -201,7 +190,6 @@ st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 # PASSWORD PROTECTION GATE
 # ---------------------------------------------------------------------------
 def require_authentication():
-    """Blocks access until the configured password (default: OmniLex) is entered."""
     if st.session_state.get("authenticated", False):
         return
 
@@ -243,112 +231,80 @@ require_authentication()
 
 
 # ---------------------------------------------------------------------------
-# GOOGLE CALENDAR & GEMINI SERVICE HELPERS
+# GOOGLE CALENDAR APPS SCRIPT BRIDGE & GEMINI CLIENT
 # ---------------------------------------------------------------------------
-@st.cache_resource
-def get_calendar_service():
-    """Initializes Google Calendar v3 client from Service Account or OAuth2 secrets."""
-    scopes = ["https://www.googleapis.com/auth/calendar"]
+def call_calendar_script(payload: dict) -> dict:
+    script_url = str(st.secrets.get("CALENDAR_SCRIPT_URL", "")).strip()
+    if not script_url or "HIER_DEINE" in script_url:
+        return {"error": "Bitte hinterlege `CALENDAR_SCRIPT_URL` in `st.secrets`."}
+    payload["secret"] = str(st.secrets.get("APP_PASSWORD", "OmniLex"))
     try:
-        if "gcp_service_account" in st.secrets:
-            info = dict(st.secrets["gcp_service_account"])
-            if "private_key" in info:
-                info["private_key"] = info["private_key"].replace("\\n", "\n")
-            creds = service_account.Credentials.from_service_account_info(info, scopes=scopes)
-            return build("calendar", "v3", credentials=creds, cache_discovery=False), None
-        elif "google_oauth" in st.secrets:
-            oauth_info = dict(st.secrets["google_oauth"])
-            creds = oauth_credentials.Credentials(
-                token=oauth_info.get("token"),
-                refresh_token=oauth_info["refresh_token"],
-                token_uri=oauth_info.get("token_uri", "https://oauth2.googleapis.com/token"),
-                client_id=oauth_info["client_id"],
-                client_secret=oauth_info["client_secret"],
-                scopes=scopes,
-            )
-            return build("calendar", "v3", credentials=creds, cache_discovery=False), None
-        else:
-            return None, "Kein Google-Schlüssel (`[gcp_service_account]` oder `[google_oauth]`) in `st.secrets` gefunden."
+        resp = requests.post(script_url, json=payload, timeout=20)
+        resp.raise_for_status()
+        return resp.json()
     except Exception as exc:
-        return None, f"Kalender-Verbindungsfehler: {exc}"
-
-
-def get_calendar_id() -> str:
-    return st.secrets.get("CALENDAR_ID", "primary")
+        return {"error": f"Kalender-Verbindungsfehler: {exc}"}
 
 
 def get_gemini_client():
-    api_key = st.secrets.get("GEMINI_API_KEY", "")
+    api_key = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
     if not api_key:
         return None
     return genai.Client(api_key=api_key)
 
 
-def fetch_events(service, time_min: datetime, time_max: datetime) -> list[dict]:
-    """Fetches single (expanded) events from Google Calendar within [time_min, time_max]."""
-    cal_id = get_calendar_id()
-    res = (
-        service.events()
-        .list(
-            calendarId=cal_id,
-            timeMin=time_min.isoformat(),
-            timeMax=time_max.isoformat(),
-            singleEvents=True,
-            orderBy="startTime",
-            maxResults=250,
-        )
-        .execute()
+def fetch_events(time_min: datetime, time_max: datetime) -> tuple[list[dict], str | None]:
+    res = call_calendar_script(
+        {
+            "action": "list",
+            "timeMin": time_min.isoformat(),
+            "timeMax": time_max.isoformat(),
+        }
     )
-    items = res.get("items", [])
+    if "error" in res:
+        return [], res["error"]
+
     parsed = []
-    for item in items:
-        start_raw = item.get("start", {})
-        end_raw = item.get("end", {})
-        if "dateTime" in start_raw:
-            s_dt = datetime.fromisoformat(start_raw["dateTime"]).astimezone(TZ)
-            e_dt = datetime.fromisoformat(end_raw["dateTime"]).astimezone(TZ)
-        elif "date" in start_raw:
-            d_s = date.fromisoformat(start_raw["date"])
-            d_e = date.fromisoformat(end_raw["date"])
-            s_dt = datetime.combine(d_s, time(0, 0), tzinfo=TZ)
-            e_dt = datetime.combine(d_e, time(0, 0), tzinfo=TZ)
-        else:
+    for item in res.get("events", []):
+        try:
+            s_dt = datetime.fromisoformat(item["start"]).astimezone(TZ)
+            e_dt = datetime.fromisoformat(item["end"]).astimezone(TZ)
+            parsed.append(
+                {
+                    "id": item.get("id"),
+                    "summary": item.get("summary", "(Ohne Titel)"),
+                    "start": s_dt,
+                    "end": e_dt,
+                }
+            )
+        except Exception:
             continue
-        parsed.append(
-            {
-                "id": item.get("id"),
-                "summary": item.get("summary", "(Ohne Titel)"),
-                "start": s_dt,
-                "end": e_dt,
-            }
-        )
-    return sorted(parsed, key=lambda x: x["start"])
+    return sorted(parsed, key=lambda x: x["start"]), None
 
 
-def create_calendar_event(service, title: str, start_dt: datetime, end_dt: datetime) -> dict:
-    cal_id = get_calendar_id()
-    body = {
-        "summary": title or "Termin",
-        "start": {"dateTime": start_dt.isoformat(), "timeZone": "Europe/Berlin"},
-        "end": {"dateTime": end_dt.isoformat(), "timeZone": "Europe/Berlin"},
-    }
-    return service.events().insert(calendarId=cal_id, body=body).execute()
+def create_calendar_event(title: str, start_dt: datetime, end_dt: datetime) -> dict:
+    return call_calendar_script(
+        {
+            "action": "create",
+            "title": title or "Termin",
+            "start": start_dt.isoformat(),
+            "end": end_dt.isoformat(),
+        }
+    )
 
 
-def update_calendar_event(service, event_id: str, new_title: str | None, new_start: datetime | None, new_end: datetime | None):
-    cal_id = get_calendar_id()
-    existing = service.events().get(calendarId=cal_id, eventId=event_id).execute()
+def update_calendar_event(event_id: str, new_title: str | None, new_start: datetime | None, new_end: datetime | None) -> dict:
+    payload = {"action": "update", "eventId": event_id}
     if new_title:
-        existing["summary"] = new_title
+        payload["title"] = new_title
     if new_start and new_end:
-        existing["start"] = {"dateTime": new_start.isoformat(), "timeZone": "Europe/Berlin"}
-        existing["end"] = {"dateTime": new_end.isoformat(), "timeZone": "Europe/Berlin"}
-    return service.events().update(calendarId=cal_id, eventId=event_id, body=existing).execute()
+        payload["start"] = new_start.isoformat()
+        payload["end"] = new_end.isoformat()
+    return call_calendar_script(payload)
 
 
-def delete_calendar_event(service, event_id: str):
-    cal_id = get_calendar_id()
-    service.events().delete(calendarId=cal_id, eventId=event_id).execute()
+def delete_calendar_event(event_id: str) -> dict:
+    return call_calendar_script({"action": "delete", "eventId": event_id})
 
 
 # ---------------------------------------------------------------------------
@@ -359,7 +315,6 @@ def fmt_hhmm(dt: datetime) -> str:
 
 
 def build_slot_proposal(slot_start: datetime, slot_end: datetime, all_events: list[dict], title: str) -> dict:
-    """Formats a slot strictly as: DD.MM / HH.MMUhr - HH.MMUhr / Vorher: ... / Danach: ..."""
     day_events = [
         ev for ev in all_events
         if ev["start"].date() == slot_start.date() or ev["end"].date() == slot_start.date()
@@ -403,7 +358,6 @@ def find_next_free_slots(
     day_start_hour: int = 8,
     day_end_hour: int = 20,
 ) -> list[dict]:
-    """Finds up to `count` next conflict-free slots of `duration_minutes`."""
     proposals = []
     duration = timedelta(minutes=max(15, duration_minutes))
     current_day = search_start.date()
@@ -605,14 +559,13 @@ if active_layer == "Kalender":
             submitted = st.form_submit_button("Senden", use_container_width=True)
 
     if submitted and user_cmd.strip():
-        cal_service, cal_err = get_calendar_service()
+        now = datetime.now(TZ)
+        events, cal_err = fetch_events(now - timedelta(days=1), now + timedelta(days=60))
         if cal_err:
             st.session_state["cal_status_msg"] = f"⚠️ {cal_err}"
             st.session_state["cal_proposals"] = []
             st.session_state["cal_confirm_candidate"] = None
         else:
-            now = datetime.now(TZ)
-            events = fetch_events(cal_service, now - timedelta(days=1), now + timedelta(days=60))
             st.session_state["cal_all_events_cache"] = events
             parsed = parse_calendar_command_with_gemini(user_cmd.strip(), events)
 
@@ -674,12 +627,15 @@ if active_layer == "Kalender":
                         if parsed.get("target_end_iso")
                         else t_start + timedelta(minutes=duration_min)
                     )
-                    create_calendar_event(cal_service, title, t_start, t_end)
+                    res = create_calendar_event(title, t_start, t_end)
                     st.session_state["cal_proposals"] = []
                     st.session_state["cal_confirm_candidate"] = None
-                    st.session_state["cal_status_msg"] = (
-                        f"✓ Eingetragen: **{title}** am {t_start.strftime('%d.%m.%Y')} ({fmt_hhmm(t_start)} – {fmt_hhmm(t_end)})."
-                    )
+                    if "error" in res:
+                        st.session_state["cal_status_msg"] = f"⚠️ {res['error']}"
+                    else:
+                        st.session_state["cal_status_msg"] = (
+                            f"✓ Eingetragen: **{title}** am {t_start.strftime('%d.%m.%Y')} ({fmt_hhmm(t_start)} – {fmt_hhmm(t_end)})."
+                        )
 
                 elif intent == "update":
                     ev_id = parsed.get("target_event_id")
@@ -696,27 +652,32 @@ if active_layer == "Kalender":
                             if parsed.get("target_end_iso")
                             else None
                         )
-                        update_calendar_event(cal_service, ev_id, parsed.get("title"), t_start, t_end)
+                        res = update_calendar_event(ev_id, parsed.get("title"), t_start, t_end)
                         st.session_state["cal_proposals"] = []
                         st.session_state["cal_confirm_candidate"] = None
-                        st.session_state["cal_status_msg"] = f"✓ Aktualisiert: {parsed.get('reply_text', 'Termin geändert.')}"
+                        if "error" in res:
+                            st.session_state["cal_status_msg"] = f"⚠️ {res['error']}"
+                        else:
+                            st.session_state["cal_status_msg"] = f"✓ Aktualisiert: {parsed.get('reply_text', 'Termin geändert.')}"
 
                 elif intent == "delete":
                     ev_id = parsed.get("target_event_id")
                     if not ev_id:
                         st.session_state["cal_status_msg"] = "Kein passender Termin zum Austragen gefunden."
                     else:
-                        delete_calendar_event(cal_service, ev_id)
+                        res = delete_calendar_event(ev_id)
                         st.session_state["cal_proposals"] = []
                         st.session_state["cal_confirm_candidate"] = None
-                        st.session_state["cal_status_msg"] = f"✓ Ausgetragen: {parsed.get('reply_text', 'Termin gelöscht.')}"
+                        if "error" in res:
+                            st.session_state["cal_status_msg"] = f"⚠️ {res['error']}"
+                        else:
+                            st.session_state["cal_status_msg"] = f"✓ Ausgetragen: {parsed.get('reply_text', 'Termin gelöscht.')}"
 
                 else:
                     st.session_state["cal_proposals"] = []
                     st.session_state["cal_confirm_candidate"] = None
                     st.session_state["cal_status_msg"] = parsed.get("reply_text", "Verstanden.")
 
-    # Response Window
     with st.container(border=True):
         st.markdown(st.session_state["cal_status_msg"])
 
@@ -727,14 +688,15 @@ if active_layer == "Kalender":
                 st.markdown(f'<div class="slot-card">{cand["formatted"]}</div>', unsafe_allow_html=True)
             with c_ok:
                 if st.button("✓", key="confirm_dann_btn", help="Termin eintragen", use_container_width=True):
-                    cal_service, cal_err = get_calendar_service()
-                    if not cal_err:
-                        create_calendar_event(cal_service, cand["title"], cand["start"], cand["end"])
+                    res = create_calendar_event(cand["title"], cand["start"], cand["end"])
+                    if "error" in res:
+                        st.session_state["cal_status_msg"] = f"⚠️ {res['error']}"
+                    else:
                         st.session_state["cal_status_msg"] = (
                             f"✓ Termin eingetragen: **{cand['title']}** ({cand['formatted']})"
                         )
                         st.session_state["cal_confirm_candidate"] = None
-                        st.rerun()
+                    st.rerun()
             with c_no:
                 if st.button("✕", key="reject_dann_btn", help="Ablehnen & 3 Alternativen anzeigen", use_container_width=True):
                     dur = int((cand["end"] - cand["start"]).total_seconds() // 60)
@@ -759,14 +721,15 @@ if active_layer == "Kalender":
                 st.markdown(f'<div class="slot-card">{prop["formatted"]}</div>', unsafe_allow_html=True)
             with p_btn:
                 if st.button("✓", key=f"pick_slot_{idx}", help="Diesen Vorschlag buchen", use_container_width=True):
-                    cal_service, cal_err = get_calendar_service()
-                    if not cal_err:
-                        create_calendar_event(cal_service, prop["title"], prop["start"], prop["end"])
+                    res = create_calendar_event(prop["title"], prop["start"], prop["end"])
+                    if "error" in res:
+                        st.session_state["cal_status_msg"] = f"⚠️ {res['error']}"
+                    else:
                         st.session_state["cal_status_msg"] = (
                             f"✓ Gebucht: **{prop['title']}** — {prop['formatted']}"
                         )
                         st.session_state["cal_proposals"] = []
-                        st.rerun()
+                    st.rerun()
 
 
 # ---------------------------------------------------------------------------
@@ -957,31 +920,29 @@ elif active_layer == "Selbstplanung":
 elif active_layer == "Übersicht & Sync":
     col_left, col_right = st.columns([1.3, 1])
 
+    now = datetime.now(TZ)
+    upcoming, cal_err = fetch_events(now, now + timedelta(days=14))
+
     with col_left:
         st.markdown("#### Kommende Termine (14 Tage)")
-        cal_service, cal_err = get_calendar_service()
         if cal_err:
             st.warning(cal_err)
+        elif not upcoming:
+            st.caption("Keine Termine in den nächsten 14 Tagen gefunden.")
         else:
-            now = datetime.now(TZ)
-            upcoming = fetch_events(cal_service, now, now + timedelta(days=14))
-            if not upcoming:
-                st.caption("Keine Termine in den nächsten 14 Tagen gefunden.")
-            else:
-                for ev in upcoming:
-                    st.markdown(
-                        f'<div class="slot-card">'
-                        f'<b>{ev["start"].strftime("%d.%m.%Y")}</b> &nbsp;|&nbsp; '
-                        f'{fmt_hhmm(ev["start"])} – {fmt_hhmm(ev["end"])} &nbsp;|&nbsp; '
-                        f'{ev["summary"]}'
-                        f"</div>",
-                        unsafe_allow_html=True,
-                    )
+            for ev in upcoming:
+                st.markdown(
+                    f'<div class="slot-card">'
+                    f'<b>{ev["start"].strftime("%d.%m.%Y")}</b> &nbsp;|&nbsp; '
+                    f'{fmt_hhmm(ev["start"])} – {fmt_hhmm(ev["end"])} &nbsp;|&nbsp; '
+                    f'{ev["summary"]}'
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
 
     with col_right:
         st.markdown("#### Verbindungsstatus & Schutz")
         gemini_ok = bool(st.secrets.get("GEMINI_API_KEY", ""))
-        _, cal_err = get_calendar_service()
         st.markdown(f"- **Gemini API:** {'Verbunden' if gemini_ok else 'Fehlt in st.secrets'}")
         st.markdown(f"- **Google Kalender:** {'Verbunden' if not cal_err else 'Nicht verbunden'}")
         st.markdown("- **Passwortschutz:** Aktiv")
