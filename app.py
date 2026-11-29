@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 from datetime import datetime, date, time, timedelta
@@ -115,14 +116,6 @@ CUSTOM_CSS = """
     }
 
     /* Minimalist Calendar Input & Response Window */
-    .cal-response-box {
-        background-color: #1E2025;
-        border: 1px solid #2E323B;
-        border-radius: 12px;
-        padding: 1.35rem 1.5rem;
-        min-height: 220px;
-        margin-top: 0.85rem;
-    }
     .slot-card {
         background-color: #262930;
         border: 1px solid #323742;
@@ -202,6 +195,51 @@ CUSTOM_CSS = """
 </style>
 """
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------------------
+# PASSWORD PROTECTION GATE
+# ---------------------------------------------------------------------------
+def require_authentication():
+    """Blocks access until the configured password (default: OmniLex) is entered."""
+    if st.session_state.get("authenticated", False):
+        return
+
+    st.markdown("<div style='height: 12vh;'></div>", unsafe_allow_html=True)
+    _, login_col, _ = st.columns([1.3, 1.4, 1.3])
+    with login_col:
+        with st.container(border=True):
+            st.markdown(
+                '<div class="omnilive-brand" style="justify-content:center; margin-bottom:0.4rem;">'
+                '<span class="omnilive-dot"></span>OmniLive</div>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                "<p style='text-align:center; color:#9CA3AF; font-size:0.88rem; margin-bottom:1.1rem;'>"
+                "Geschützter Bereich – bitte Passwort eingeben</p>",
+                unsafe_allow_html=True,
+            )
+            with st.form("omnilive_login_form"):
+                pw_input = st.text_input(
+                    "Passwort",
+                    type="password",
+                    placeholder="Passwort eingeben",
+                    label_visibility="collapsed",
+                )
+                login_btn = st.form_submit_button("Entsperren", use_container_width=True)
+
+            if login_btn:
+                expected_pw = str(st.secrets.get("APP_PASSWORD", "OmniLex"))
+                if hmac.compare_digest(pw_input, expected_pw):
+                    st.session_state["authenticated"] = True
+                    st.rerun()
+                else:
+                    st.error("Falsches Passwort.")
+
+    st.stop()
+
+
+require_authentication()
 
 
 # ---------------------------------------------------------------------------
@@ -375,7 +413,6 @@ def find_next_free_slots(
         win_start = datetime.combine(current_day, time(day_start_hour, 0), tzinfo=TZ)
         win_end = datetime.combine(current_day, time(day_end_hour, 0), tzinfo=TZ)
         if win_start < search_start:
-            # Round up to next 5-minute mark
             minute_mod = search_start.minute % 5
             rounded = search_start if minute_mod == 0 else search_start + timedelta(minutes=(5 - minute_mod))
             win_start = max(win_start, rounded.replace(second=0, microsecond=0))
@@ -617,7 +654,6 @@ if active_layer == "Kalender":
                     dur = int((t_end - t_start).total_seconds() // 60) or duration_min
                     conflicts = check_collision(events, t_start, t_end)
                     if conflicts:
-                        # Overlap -> show 3 alternatives
                         alts = find_next_free_slots(events, t_start, t_start + timedelta(days=14), dur, title, count=3)
                         st.session_state["cal_proposals"] = alts
                         st.session_state["cal_confirm_candidate"] = None
@@ -626,7 +662,6 @@ if active_layer == "Kalender":
                             f"Überschneidung mit: {conflict_names}. Hier sind drei passende Alternativen:"
                         )
                     else:
-                        # Free -> show Vorher / Danach with Confirm (✓) or Reject (✕)
                         candidate = build_slot_proposal(t_start, t_end, events, title)
                         st.session_state["cal_confirm_candidate"] = candidate
                         st.session_state["cal_proposals"] = []
@@ -685,7 +720,6 @@ if active_layer == "Kalender":
     with st.container(border=True):
         st.markdown(st.session_state["cal_status_msg"])
 
-        # Case: Dann? free slot awaiting Confirm (✓) or Reject (✕)
         cand = st.session_state.get("cal_confirm_candidate")
         if cand:
             c_text, c_ok, c_no = st.columns([6.5, 0.75, 0.75], vertical_alignment="center")
@@ -718,7 +752,6 @@ if active_layer == "Kalender":
                     st.session_state["cal_status_msg"] = "Termin abgelehnt. Hier sind drei Alternativen:"
                     st.rerun()
 
-        # Case: 3 Proposals (from Wann? or rejected/colliding Dann?)
         proposals = st.session_state.get("cal_proposals", [])
         for idx, prop in enumerate(proposals):
             p_text, p_btn = st.columns([7.2, 0.8], vertical_alignment="center")
@@ -744,12 +777,10 @@ elif active_layer == "Selbstplanung":
     latest_entry = history[-1]
     latest_areas = latest_entry["areas"]
 
-    # 1. Centered Radar / Spider Chart at the Top
     categories = [a["label"] for a in LIFE_AREAS]
     values = [int(latest_areas[a["key"]]["value"]) for a in LIFE_AREAS]
     colors = [a["color"] for a in LIFE_AREAS]
 
-    # Close polygon loop
     categories_closed = categories + [categories[0]]
     values_closed = values + [values[0]]
     colors_closed = colors + [colors[0]]
@@ -798,7 +829,6 @@ elif active_layer == "Selbstplanung":
 
     st.markdown("<hr/>", unsafe_allow_html=True)
 
-    # 2. Horizontal Rows per Area (Left to Right: Wert | Ziele | Warum | Maßnahmen)
     for area in LIFE_AREAS:
         k = area["key"]
         c = area["color"]
@@ -829,7 +859,6 @@ elif active_layer == "Selbstplanung":
 
     st.markdown("<hr/>", unsafe_allow_html=True)
 
-    # 3. Weekly Input Mask
     with st.form("weekly_checkin_form"):
         entry_date = st.date_input("Datum des Wochen-Check-ins", value=date.today())
         new_areas_data = {}
@@ -872,7 +901,6 @@ elif active_layer == "Selbstplanung":
 
     st.markdown("<hr/>", unsafe_allow_html=True)
 
-    # 4. Timeline History Line Chart (X = Time, Y = 0..10, 6 colored lines)
     fig_line = go.Figure()
     dates_x = [entry["date"] for entry in history]
 
@@ -924,7 +952,7 @@ elif active_layer == "Selbstplanung":
 
 
 # ---------------------------------------------------------------------------
-# LAYER 3: ÜBERSICHT & SYNC (GOOGLE KALENDER & DATEN-BACKUP)
+# LAYER 3: ÜBERSICHT & SYNC (GOOGLE KALENDER, PASSWORT-SPERRE & DATEN-BACKUP)
 # ---------------------------------------------------------------------------
 elif active_layer == "Übersicht & Sync":
     col_left, col_right = st.columns([1.3, 1])
@@ -951,11 +979,16 @@ elif active_layer == "Übersicht & Sync":
                     )
 
     with col_right:
-        st.markdown("#### Verbindungsstatus")
+        st.markdown("#### Verbindungsstatus & Schutz")
         gemini_ok = bool(st.secrets.get("GEMINI_API_KEY", ""))
         _, cal_err = get_calendar_service()
         st.markdown(f"- **Gemini API:** {'Verbunden' if gemini_ok else 'Fehlt in st.secrets'}")
         st.markdown(f"- **Google Kalender:** {'Verbunden' if not cal_err else 'Nicht verbunden'}")
+        st.markdown("- **Passwortschutz:** Aktiv")
+
+        if st.button("App jetzt sperren", use_container_width=True):
+            st.session_state["authenticated"] = False
+            st.rerun()
 
         st.markdown("<hr/>", unsafe_allow_html=True)
         st.markdown("#### Zirkel of Life – Backup & Restore")
