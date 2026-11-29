@@ -13,7 +13,7 @@ from google import genai
 from google.genai import types
 
 # ---------------------------------------------------------------------------
-# PAGE CONFIG & ANTHRACITE THEME STYLING
+# PAGE CONFIG & ANTHRACITE + BLUE ACCENT STYLING
 # ---------------------------------------------------------------------------
 st.set_page_config(
     page_title="OmniLive",
@@ -43,7 +43,9 @@ CUSTOM_CSS = """
         --border-subtle: #2E323B;
         --text-primary: #F3F4F6;
         --text-muted: #9CA3AF;
-        --accent-slate: #64748B;
+        --accent-blue: #3B82F6;
+        --accent-blue-soft: rgba(59, 130, 246, 0.20);
+        --primary-color: #3B82F6;
     }
 
     .stApp {
@@ -76,6 +78,7 @@ CUSTOM_CSS = """
         display: inline-block;
     }
 
+    /* Obere Navigationsleiste (Radio-Tabs in Blau statt Rot) */
     div[data-testid="stRadio"] > div {
         flex-direction: row;
         gap: 0.5rem;
@@ -89,7 +92,7 @@ CUSTOM_CSS = """
         background-color: transparent;
         padding: 0.38rem 1.05rem;
         border-radius: 7px;
-        border: none;
+        border: 1px solid transparent;
         color: #9CA3AF !important;
         font-weight: 500;
         font-size: 0.92rem;
@@ -98,13 +101,15 @@ CUSTOM_CSS = """
     }
     div[data-testid="stRadio"] > div > label:hover {
         color: #F3F4F6 !important;
-        background-color: #262930;
+        background-color: rgba(59, 130, 246, 0.10);
+        border-color: rgba(59, 130, 246, 0.45);
     }
     div[data-testid="stRadio"] > div > label[data-checked="true"],
     div[data-testid="stRadio"] > div > label:has(input:checked) {
-        background-color: #2A2E37 !important;
-        color: #F3F4F6 !important;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.35);
+        background-color: rgba(59, 130, 246, 0.22) !important;
+        border: 1px solid #3B82F6 !important;
+        color: #FFFFFF !important;
+        box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.25);
     }
     div[data-testid="stRadio"] > div > label > div:first-child {
         display: none;
@@ -121,20 +126,53 @@ CUSTOM_CSS = """
         color: #F3F4F6;
     }
 
-    .stTextInput > div > div > input,
-    .stTextArea > div > div > textarea {
+    /* Eingabefelder, Datumsfelder & Selectboxen (Blauer Fokus statt Rot) */
+    div[data-baseweb="input"],
+    div[data-baseweb="base-input"],
+    div[data-baseweb="textarea"],
+    div[data-baseweb="select"] > div {
         background-color: #1E2025 !important;
-        color: #F3F4F6 !important;
         border: 1px solid #2E323B !important;
         border-radius: 10px !important;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    div[data-baseweb="input"]:focus-within,
+    div[data-baseweb="base-input"]:focus-within,
+    div[data-baseweb="textarea"]:focus-within,
+    div[data-baseweb="select"] > div:focus-within {
+        border-color: #3B82F6 !important;
+        box-shadow: 0 0 0 1px #3B82F6 !important;
+    }
+    .stTextInput > div > div > input,
+    .stTextArea > div > div > textarea,
+    .stDateInput input {
+        background-color: #1E2025 !important;
+        color: #F3F4F6 !important;
     }
     .stTextInput > div > div > input:focus,
-    .stTextArea > div > div > textarea:focus {
-        border-color: #64748B !important;
+    .stTextArea > div > div > textarea:focus,
+    .stDateInput input:focus {
+        border-color: #3B82F6 !important;
         box-shadow: none !important;
     }
 
-    .stButton > button {
+    /* Schieberegler (Slider-Punkt, Balken & Wert in Blau statt Rot) */
+    div[data-testid="stSlider"] [role="slider"] {
+        background-color: #3B82F6 !important;
+        border: 2px solid #93C5FD !important;
+        box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25) !important;
+    }
+    div[data-testid="stSlider"] [data-testid="stSliderThumbValue"] {
+        color: #60A5FA !important;
+    }
+    div[data-baseweb="slider"] > div > div > div:first-child {
+        background-color: #3B82F6 !important;
+    }
+
+    /* Buttons (Hover & Fokus in Blau statt Rot) */
+    .stButton > button,
+    .stFormSubmitButton > button,
+    .stDownloadButton > button {
         background-color: #262930;
         color: #F3F4F6;
         border: 1px solid #353A45;
@@ -142,10 +180,22 @@ CUSTOM_CSS = """
         font-weight: 500;
         transition: all 0.15s ease;
     }
-    .stButton > button:hover {
-        background-color: #323743;
-        border-color: #4B5262;
-        color: #FFFFFF;
+    .stButton > button:hover,
+    .stFormSubmitButton > button:hover,
+    .stDownloadButton > button:hover {
+        background-color: rgba(59, 130, 246, 0.18);
+        border-color: #3B82F6 !important;
+        color: #FFFFFF !important;
+    }
+    .stButton > button:focus,
+    .stButton > button:active,
+    .stFormSubmitButton > button:focus,
+    .stFormSubmitButton > button:active,
+    .stDownloadButton > button:focus,
+    .stDownloadButton > button:active {
+        border-color: #3B82F6 !important;
+        box-shadow: 0 0 0 1px #3B82F6 !important;
+        color: #FFFFFF !important;
     }
 
     .area-row {
@@ -500,7 +550,6 @@ def parse_input_locally(user_input: str, now: datetime) -> dict | None:
     )
     title = re.sub(r"\s+", " ", cleaned).strip(" ,.-:!?") or "Termin"
 
-    # OPTION 2: Konkrete Uhrzeit (+ Datum) -> Prüfen & Bestätigen oder Alternativen
     if target_time is not None:
         if target_date is None:
             cand_dt = datetime.combine(now.date(), target_time, tzinfo=TZ)
@@ -515,7 +564,6 @@ def parse_input_locally(user_input: str, now: datetime) -> dict | None:
             "target_end": t_end,
         }
 
-    # OPTION 1: Zeitdauer und/oder Aktivität/Tag ohne Uhrzeit -> 3 freie Vorschläge
     if has_duration or target_date is not None or is_next_week or lower.startswith("wann") or len(title) >= 2:
         if target_date is not None:
             s_start = datetime.combine(target_date, time(0, 0), tzinfo=TZ)
@@ -905,8 +953,8 @@ elif active_layer == "Selbstplanung":
             r=values_closed,
             theta=categories_closed,
             fill="toself",
-            fillcolor="rgba(148, 163, 184, 0.16)",
-            line=dict(color="#CBD5E1", width=2.5),
+            fillcolor="rgba(59, 130, 246, 0.16)",
+            line=dict(color="#60A5FA", width=2.5),
             marker=dict(size=13, color=colors_closed, line=dict(color="#16181C", width=2)),
             mode="lines+markers",
             name=trace_name,
