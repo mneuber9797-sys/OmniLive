@@ -415,11 +415,9 @@ def parse_input_locally(user_input: str, now: datetime) -> dict | None:
     text = user_input.strip()
     lower = text.lower()
 
-    # Komplexe Änderungen/Löschungen an Gemini übergeben
     if any(w in lower for w in ["lösch", "absag", "entfern", "stornier", "verschieb", "änder"]):
         return None
 
-    # 1. Dauer erkennen (Standard: 60 Min)
     duration_min = 60
     has_duration = False
     m_min = re.search(r"\b(\d+)\s*(?:min|minuten)\b", lower)
@@ -431,7 +429,6 @@ def parse_input_locally(user_input: str, now: datetime) -> dict | None:
         duration_min = int(float(m_hr.group(1).replace(",", ".")) * 60)
         has_duration = True
 
-    # 2. Konkretes Datum erkennen
     target_date = None
     is_next_week = "nächste woche" in lower
 
@@ -468,7 +465,6 @@ def parse_input_locally(user_input: str, now: datetime) -> dict | None:
             except ValueError:
                 target_date = None
 
-    # 3. Konkrete Uhrzeit erkennen (verwechselt kein Datum 02.12 mit einer Uhrzeit)
     target_time = None
     m_time = re.search(
         r"\b([01]?\d|2[0-3]):([0-5]\d)\s*(?:uhr)?\b"
@@ -487,7 +483,6 @@ def parse_input_locally(user_input: str, now: datetime) -> dict | None:
         elif m_time.group(7) is not None:
             target_time = time(int(m_time.group(7)), 0)
 
-    # 4. Aktivität / Titel sauber freistellen
     cleaned = re.sub(r"^(?:wann\??|dann\??|trage|erstelle|buche|plane)\s*", "", text, flags=re.IGNORECASE)
     cleaned = re.sub(r"\b\d{1,2}\.\d{1,2}\.(?:\d{2,4})?\b|\b\d{1,2}\.\d{1,2}\b", "", cleaned)
     cleaned = re.sub(
@@ -505,7 +500,7 @@ def parse_input_locally(user_input: str, now: datetime) -> dict | None:
     )
     title = re.sub(r"\s+", " ", cleaned).strip(" ,.-:!?") or "Termin"
 
-    # OPTION 2: Konkrete Uhrzeit (+ Datum) angegeben -> Prüfen & Bestätigen oder Alternativen
+    # OPTION 2: Konkrete Uhrzeit (+ Datum) -> Prüfen & Bestätigen oder Alternativen
     if target_time is not None:
         if target_date is None:
             cand_dt = datetime.combine(now.date(), target_time, tzinfo=TZ)
@@ -520,7 +515,7 @@ def parse_input_locally(user_input: str, now: datetime) -> dict | None:
             "target_end": t_end,
         }
 
-    # OPTION 1: Zeitdauer und/oder Aktivität/Tag ohne Uhrzeit -> 3 freie Vorschläge ausgeben
+    # OPTION 1: Zeitdauer und/oder Aktivität/Tag ohne Uhrzeit -> 3 freie Vorschläge
     if has_duration or target_date is not None or is_next_week or lower.startswith("wann") or len(title) >= 2:
         if target_date is not None:
             s_start = datetime.combine(target_date, time(0, 0), tzinfo=TZ)
@@ -648,25 +643,8 @@ def parse_with_minimal_gemini(user_input: str, upcoming_events: list[dict]) -> d
 
 
 # ---------------------------------------------------------------------------
-# SELF-PLANNING / ZIRKEL OF LIFE STORAGE
+# SELF-PLANNING / ZIRKEL OF LIFE STORAGE (KEINE VOREINSTELLUNGEN)
 # ---------------------------------------------------------------------------
-def default_history() -> list[dict]:
-    today_str = date.today().isoformat()
-    return [
-        {
-            "date": today_str,
-            "areas": {
-                "Gesundheit": {"value": 7, "goals": "3x Sport pro Woche", "why": "Mehr Energie im Alltag", "actions": "Mo/Mi/Fr 45 Min Training"},
-                "Finanzen": {"value": 6, "goals": "Sparquote auf 25% erhöhen", "why": "Langfristige Freiheit", "actions": "Monatlichen Dauerauftrag prüfen"},
-                "Freunde": {"value": 7, "goals": "Enge Freunde regelmäßig sehen", "why": "Verbindung & Austausch", "actions": "Jeden zweiten Freitag Abendessen planen"},
-                "Hobbys": {"value": 5, "goals": "Wieder mehr Zeit für Kreativität", "why": "Ausgleich zum Beruf", "actions": "Sonntagvormittag 2 Std. blocken"},
-                "Beziehung": {"value": 8, "goals": "Bewusste Paarzeit ohne Handy", "why": "Tiefe & Vertrauen stärken", "actions": "Wöchentlicher Date-Abend"},
-                "Freude": {"value": 7, "goals": "Mehr Leichtigkeit im Alltag", "why": "Lebensqualität", "actions": "Täglich 15 Min. Reflexion & Dankbarkeit"},
-            },
-        }
-    ]
-
-
 def load_history() -> list[dict]:
     if "life_history" in st.session_state:
         return st.session_state["life_history"]
@@ -674,12 +652,12 @@ def load_history() -> list[dict]:
         try:
             with open(DATA_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                if isinstance(data, list) and len(data) > 0:
+                if isinstance(data, list):
                     st.session_state["life_history"] = data
                     return data
         except Exception:
             pass
-    st.session_state["life_history"] = default_history()
+    st.session_state["life_history"] = []
     return st.session_state["life_history"]
 
 
@@ -721,7 +699,7 @@ with col_brand:
 with col_nav:
     active_layer = st.radio(
         "Layer",
-        options=["Kalender", "Selbstplanung", "Übersicht & Sync"],
+        options=["Kalender", "Selbstplanung", "Kerndaten"],
         horizontal=True,
         label_visibility="collapsed",
     )
@@ -730,7 +708,7 @@ st.markdown("<hr/>", unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------------------
-# LAYER 1: MINIMALISTISCHER KALENDER (NUR EINGABEZEILE + ANTWORTFENSTER)
+# LAYER 1: MINIMALISTISCHER KALENDER
 # ---------------------------------------------------------------------------
 if active_layer == "Kalender":
     with st.form("calendar_command_form", clear_on_submit=True):
@@ -890,16 +868,32 @@ if active_layer == "Kalender":
 
 
 # ---------------------------------------------------------------------------
-# LAYER 2: SELBSTPLANUNG & ZIRKEL OF LIFE
+# LAYER 2: SELBSTPLANUNG & ZIRKEL OF LIFE (SAUBERER START OHNE DUMMY-DATEN)
 # ---------------------------------------------------------------------------
 elif active_layer == "Selbstplanung":
     history = load_history()
-    latest_entry = history[-1]
-    latest_areas = latest_entry["areas"]
+    has_entries = len(history) > 0
+
+    if "selfplan_flash" in st.session_state:
+        st.success(st.session_state.pop("selfplan_flash"))
+
+    if not has_entries:
+        st.info(
+            "Noch kein Eintrag vorhanden. Erfasse unten deinen ersten echten Stand – "
+            "er wird direkt im Zirkel of Life visualisiert und unter **Kerndaten** hinterlegt."
+        )
 
     categories = [a["label"] for a in LIFE_AREAS]
-    values = [int(latest_areas[a["key"]]["value"]) for a in LIFE_AREAS]
     colors = [a["color"] for a in LIFE_AREAS]
+    if has_entries:
+        latest_entry = history[-1]
+        latest_areas = latest_entry["areas"]
+        values = [int(latest_areas[a["key"]]["value"]) for a in LIFE_AREAS]
+        trace_name = f"Stand {latest_entry['date']}"
+    else:
+        latest_areas = None
+        values = [0 for _ in LIFE_AREAS]
+        trace_name = "Noch kein Eintrag"
 
     categories_closed = categories + [categories[0]]
     values_closed = values + [values[0]]
@@ -915,7 +909,7 @@ elif active_layer == "Selbstplanung":
             line=dict(color="#CBD5E1", width=2.5),
             marker=dict(size=13, color=colors_closed, line=dict(color="#16181C", width=2)),
             mode="lines+markers",
-            name=f"Stand {latest_entry['date']}",
+            name=trace_name,
             hovertemplate="<b>%{theta}</b>: %{r} / 10<extra></extra>",
         )
     )
@@ -939,8 +933,8 @@ elif active_layer == "Selbstplanung":
         paper_bgcolor="#16181C",
         plot_bgcolor="#16181C",
         showlegend=False,
-        height=410,
-        margin=dict(l=50, r=50, t=35, b=35),
+        height=400,
+        margin=dict(l=50, r=50, t=30, b=30),
     )
 
     _, center_col, _ = st.columns([1, 2.2, 1])
@@ -949,44 +943,14 @@ elif active_layer == "Selbstplanung":
 
     st.markdown("<hr/>", unsafe_allow_html=True)
 
-    for area in LIFE_AREAS:
-        k = area["key"]
-        c = area["color"]
-        info = latest_areas[k]
-        st.markdown(
-            f"""
-            <div class="area-row" style="border-left: 4px solid {c};">
-                <div>
-                    <div class="area-cell-label" style="color: {c}; font-weight: 700;">{k}</div>
-                    <div class="area-cell-value"><b>Aktueller Wert:</b> {info['value']} / 10</div>
-                </div>
-                <div>
-                    <div class="area-cell-label">Aktuelle Ziele</div>
-                    <div class="area-cell-value">{info['goals'] or '—'}</div>
-                </div>
-                <div>
-                    <div class="area-cell-label">Warum</div>
-                    <div class="area-cell-value">{info['why'] or '—'}</div>
-                </div>
-                <div>
-                    <div class="area-cell-label">Maßnahmen</div>
-                    <div class="area-cell-value">{info['actions'] or '—'}</div>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    st.markdown("<hr/>", unsafe_allow_html=True)
-
     with st.form("weekly_checkin_form"):
-        entry_date = st.date_input("Datum des Wochen-Check-ins", value=date.today())
+        entry_date = st.date_input("Datum des Eintrags", value=date.today())
         new_areas_data = {}
 
         for area in LIFE_AREAS:
             k = area["key"]
             c = area["color"]
-            prev = latest_areas[k]
+            prev = latest_areas[k] if latest_areas else {"value": 5, "goals": "", "why": "", "actions": ""}
             st.markdown(f"<span style='color:{c}; font-weight:600;'>● {k}</span>", unsafe_allow_html=True)
             c1, c2, c3, c4 = st.columns([1.1, 1.5, 1.5, 1.6])
             with c1:
@@ -998,132 +962,184 @@ elif active_layer == "Selbstplanung":
                     key=f"slider_{k}",
                 )
             with c2:
-                goals = st.text_input("Aktuelle Ziele", value=prev["goals"], key=f"goals_{k}")
+                goals = st.text_input(
+                    "Aktuelle Ziele",
+                    value=prev["goals"],
+                    placeholder="Ziel definieren ...",
+                    key=f"goals_{k}",
+                )
             with c3:
-                why = st.text_input("Warum", value=prev["why"], key=f"why_{k}")
+                why = st.text_input(
+                    "Warum",
+                    value=prev["why"],
+                    placeholder="Beweggrund ...",
+                    key=f"why_{k}",
+                )
             with c4:
-                actions = st.text_input("Maßnahmen", value=prev["actions"], key=f"actions_{k}")
+                actions = st.text_input(
+                    "Maßnahmen",
+                    value=prev["actions"],
+                    placeholder="Konkrete Schritte ...",
+                    key=f"actions_{k}",
+                )
 
             new_areas_data[k] = {
                 "value": val,
-                "goals": goals,
-                "why": why,
-                "actions": actions,
+                "goals": goals.strip(),
+                "why": why.strip(),
+                "actions": actions.strip(),
             }
 
-        save_btn = st.form_submit_button("Wocheneintrag speichern", use_container_width=True)
+        save_btn = st.form_submit_button("Eintrag speichern & in Kerndaten hinterlegen", use_container_width=True)
         if save_btn:
             d_str = entry_date.isoformat()
             updated_history = [h for h in history if h["date"] != d_str]
             updated_history.append({"date": d_str, "areas": new_areas_data})
             save_history(updated_history)
+            st.session_state["selfplan_flash"] = f"✓ Eintrag vom {d_str} gespeichert und unter **Kerndaten** hinterlegt."
             st.rerun()
 
-    st.markdown("<hr/>", unsafe_allow_html=True)
+    if has_entries:
+        st.markdown("<hr/>", unsafe_allow_html=True)
+        fig_line = go.Figure()
+        dates_x = [entry["date"] for entry in history]
 
-    fig_line = go.Figure()
-    dates_x = [entry["date"] for entry in history]
-
-    for area in LIFE_AREAS:
-        k = area["key"]
-        c = area["color"]
-        y_vals = [entry["areas"][k]["value"] for entry in history]
-        fig_line.add_trace(
-            go.Scatter(
-                x=dates_x,
-                y=y_vals,
-                mode="lines+markers",
-                name=k,
-                line=dict(color=c, width=2.8),
-                marker=dict(size=7, color=c),
-            )
-        )
-
-    fig_line.update_layout(
-        paper_bgcolor="#16181C",
-        plot_bgcolor="#1E2025",
-        height=340,
-        margin=dict(l=30, r=20, t=25, b=30),
-        xaxis=dict(
-            title="Zeitverlauf",
-            color="#9CA3AF",
-            gridcolor="#2E323B",
-            linecolor="#2E323B",
-            type="category",
-        ),
-        yaxis=dict(
-            title="Skala (0–10)",
-            range=[0, 10.3],
-            dtick=1,
-            color="#9CA3AF",
-            gridcolor="#2E323B",
-            linecolor="#2E323B",
-        ),
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=1.02,
-            xanchor="center",
-            x=0.5,
-            font=dict(color="#F3F4F6"),
-        ),
-    )
-    st.plotly_chart(fig_line, use_container_width=True, config={"displayModeBar": False})
-
-
-# ---------------------------------------------------------------------------
-# LAYER 3: ÜBERSICHT & SYNC (GOOGLE KALENDER, PASSWORT-SPERRE & DATEN-BACKUP)
-# ---------------------------------------------------------------------------
-elif active_layer == "Übersicht & Sync":
-    col_left, col_right = st.columns([1.3, 1])
-
-    now = datetime.now(TZ)
-    upcoming, cal_err = fetch_events(now, now + timedelta(days=14))
-
-    with col_left:
-        st.markdown("#### Kommende Termine (14 Tage)")
-        if cal_err:
-            st.warning(cal_err)
-        elif not upcoming:
-            st.caption("Keine Termine in den nächsten 14 Tagen gefunden.")
-        else:
-            for ev in upcoming:
-                st.markdown(
-                    f'<div class="slot-card">'
-                    f'<b>{ev["start"].strftime("%d.%m.%Y")}</b> &nbsp;|&nbsp; '
-                    f'{fmt_hhmm(ev["start"])} – {fmt_hhmm(ev["end"])} &nbsp;|&nbsp; '
-                    f'{ev["summary"]}'
-                    f"</div>",
-                    unsafe_allow_html=True,
+        for area in LIFE_AREAS:
+            k = area["key"]
+            c = area["color"]
+            y_vals = [entry["areas"][k]["value"] for entry in history]
+            fig_line.add_trace(
+                go.Scatter(
+                    x=dates_x,
+                    y=y_vals,
+                    mode="lines+markers",
+                    name=k,
+                    line=dict(color=c, width=2.8),
+                    marker=dict(size=7, color=c),
                 )
+            )
 
-    with col_right:
-        st.markdown("#### Verbindungsstatus & Schutz")
-        gemini_ok = bool(st.secrets.get("GEMINI_API_KEY", ""))
-        st.markdown(f"- **Gemini API:** {'Verbunden' if gemini_ok else 'Fehlt in st.secrets'}")
-        st.markdown(f"- **Google Kalender:** {'Verbunden' if not cal_err else 'Nicht verbunden'}")
-        st.markdown("- **Passwortschutz:** Aktiv")
+        fig_line.update_layout(
+            paper_bgcolor="#16181C",
+            plot_bgcolor="#1E2025",
+            height=330,
+            margin=dict(l=30, r=20, t=25, b=30),
+            xaxis=dict(
+                title="Zeitverlauf",
+                color="#9CA3AF",
+                gridcolor="#2E323B",
+                linecolor="#2E323B",
+                type="category",
+            ),
+            yaxis=dict(
+                title="Skala (0–10)",
+                range=[0, 10.3],
+                dtick=1,
+                color="#9CA3AF",
+                gridcolor="#2E323B",
+                linecolor="#2E323B",
+            ),
+            legend=dict(
+                orientation="h",
+                yanchor="bottom",
+                y=1.02,
+                xanchor="center",
+                x=0.5,
+                font=dict(color="#F3F4F6"),
+            ),
+        )
+        st.plotly_chart(fig_line, use_container_width=True, config={"displayModeBar": False})
 
-        if st.button("App jetzt sperren", use_container_width=True):
-            st.session_state["authenticated"] = False
-            st.rerun()
+
+# ---------------------------------------------------------------------------
+# LAYER 3: KERNDATEN (HINTERLEGTE EINTRÄGE & STRUKTURIERTE ÜBERSICHT)
+# ---------------------------------------------------------------------------
+elif active_layer == "Kerndaten":
+    history = load_history()
+
+    if not history:
+        st.info(
+            "Noch keine Kerndaten hinterlegt. Gehe auf **Selbstplanung** und speichere dort deinen ersten echten Eintrag."
+        )
+    else:
+        available_dates = [entry["date"] for entry in reversed(history)]
+        sel_col, exp_col = st.columns([2.2, 1.2], vertical_alignment="bottom")
+        with sel_col:
+            selected_date = st.selectbox(
+                "Hinterlegter Eintrag (Datum)",
+                options=available_dates,
+                index=0,
+            )
+        with exp_col:
+            history_json = json.dumps(history, ensure_ascii=False, indent=2)
+            st.download_button(
+                label="Kerndaten als JSON sichern",
+                data=history_json,
+                file_name=f"omnilive_kerndaten_{date.today().isoformat()}.json",
+                mime="application/json",
+                use_container_width=True,
+            )
+
+        selected_entry = next(e for e in history if e["date"] == selected_date)
+        areas_data = selected_entry["areas"]
 
         st.markdown("<hr/>", unsafe_allow_html=True)
-        st.markdown("#### Zirkel of Life – Backup & Restore")
-        history_json = json.dumps(load_history(), ensure_ascii=False, indent=2)
-        st.download_button(
-            label="Verlauf als JSON herunterladen",
-            data=history_json,
-            file_name=f"omnilive_backup_{date.today().isoformat()}.json",
-            mime="application/json",
-            use_container_width=True,
-        )
-        uploaded = st.file_uploader("Backup-JSON wiederherstellen", type=["json"])
+
+        for area in LIFE_AREAS:
+            k = area["key"]
+            c = area["color"]
+            info = areas_data.get(k, {"value": 0, "goals": "", "why": "", "actions": ""})
+            st.markdown(
+                f"""
+                <div class="area-row" style="border-left: 4px solid {c};">
+                    <div>
+                        <div class="area-cell-label" style="color: {c}; font-weight: 700;">{k}</div>
+                        <div class="area-cell-value"><b>Aktueller Wert:</b> {info['value']} / 10</div>
+                    </div>
+                    <div>
+                        <div class="area-cell-label">Aktuelle Ziele</div>
+                        <div class="area-cell-value">{info['goals'] or '—'}</div>
+                    </div>
+                    <div>
+                        <div class="area-cell-label">Warum</div>
+                        <div class="area-cell-value">{info['why'] or '—'}</div>
+                    </div>
+                    <div>
+                        <div class="area-cell-label">Maßnahmen</div>
+                        <div class="area-cell-value">{info['actions'] or '—'}</div>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        st.markdown("<hr/>", unsafe_allow_html=True)
+        st.markdown("#### Alle hinterlegten Einträge im Überblick")
+        rows = []
+        for entry in reversed(history):
+            for area in LIFE_AREAS:
+                k = area["key"]
+                info = entry["areas"].get(k, {})
+                rows.append(
+                    {
+                        "Datum": entry["date"],
+                        "Lebensbereich": k,
+                        "Wert": f"{info.get('value', '—')} / 10",
+                        "Aktuelle Ziele": info.get("goals") or "—",
+                        "Warum": info.get("why") or "—",
+                        "Maßnahmen": info.get("actions") or "—",
+                    }
+                )
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+    with st.expander("Sicherung wiederherstellen (JSON-Import)"):
+        uploaded = st.file_uploader("Vorhandene Kerndaten-JSON laden", type=["json"])
         if uploaded is not None:
             try:
                 restored = json.load(uploaded)
                 if isinstance(restored, list) and len(restored) > 0:
                     save_history(restored)
-                    st.success("Verlauf erfolgreich wiederhergestellt.")
+                    st.success("Kerndaten erfolgreich wiederhergestellt.")
+                    st.rerun()
             except Exception as exc:
                 st.error(f"Ungültige Datei: {exc}")
