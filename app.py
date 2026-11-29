@@ -36,16 +36,8 @@ LIFE_AREAS = [
 
 CUSTOM_CSS = """
 <style>
-    :root {
-        --bg-main: #16181C;
-        --bg-card: #1E2025;
-        --bg-elevated: #262930;
-        --border-subtle: #2E323B;
-        --text-primary: #F3F4F6;
-        --text-muted: #9CA3AF;
-        --accent-blue: #3B82F6;
-        --accent-blue-soft: rgba(59, 130, 246, 0.20);
-        --primary-color: #3B82F6;
+    :root, .stApp, input, textarea, select, button {
+        accent-color: #3B82F6 !important;
     }
 
     .stApp {
@@ -78,41 +70,52 @@ CUSTOM_CSS = """
         display: inline-block;
     }
 
-    /* Obere Navigationsleiste (Radio-Tabs in Blau statt Rot) */
-    div[data-testid="stRadio"] > div {
+    /* Obere Layer-Auswahl neben OmniLive: Blauer Punkt mit weißem Pünktchen */
+    div[data-testid="stAppViewContainer"] div[data-testid="stRadio"] > div {
         flex-direction: row;
-        gap: 0.5rem;
+        gap: 0.45rem;
         background-color: #1E2025;
-        padding: 0.3rem;
+        padding: 0.35rem 0.5rem;
         border-radius: 10px;
         border: 1px solid #2E323B;
         width: fit-content;
     }
-    div[data-testid="stRadio"] > div > label {
-        background-color: transparent;
-        padding: 0.38rem 1.05rem;
-        border-radius: 7px;
-        border: 1px solid transparent;
+    div[data-testid="stAppViewContainer"] div[data-testid="stRadio"] label[data-baseweb="radio"] {
+        background-color: transparent !important;
+        padding: 0.35rem 0.85rem !important;
+        border-radius: 7px !important;
+        border: 1px solid transparent !important;
         color: #9CA3AF !important;
         font-weight: 500;
         font-size: 0.92rem;
-        transition: all 0.18s ease;
         margin-right: 0 !important;
+        transition: all 0.15s ease;
     }
-    div[data-testid="stRadio"] > div > label:hover {
+    div[data-testid="stAppViewContainer"] div[data-testid="stRadio"] label[data-baseweb="radio"]:hover {
         color: #F3F4F6 !important;
-        background-color: rgba(59, 130, 246, 0.10);
-        border-color: rgba(59, 130, 246, 0.45);
+        background-color: rgba(59, 130, 246, 0.10) !important;
     }
-    div[data-testid="stRadio"] > div > label[data-checked="true"],
-    div[data-testid="stRadio"] > div > label:has(input:checked) {
-        background-color: rgba(59, 130, 246, 0.22) !important;
+    /* Unausgewählter Punkt */
+    div[data-testid="stAppViewContainer"] div[data-testid="stRadio"] label[data-baseweb="radio"] > div:first-child {
+        background-color: #16181C !important;
+        border: 2px solid #4B5563 !important;
+        box-shadow: none !important;
+    }
+    /* Ausgewählter Tab + blauer Punkt mit weißem Pünktchen darin */
+    div[data-testid="stAppViewContainer"] div[data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked),
+    div[data-testid="stAppViewContainer"] div[data-testid="stRadio"] label[data-baseweb="radio"][aria-checked="true"] {
+        background-color: rgba(59, 130, 246, 0.16) !important;
         border: 1px solid #3B82F6 !important;
         color: #FFFFFF !important;
-        box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.25);
     }
-    div[data-testid="stRadio"] > div > label > div:first-child {
-        display: none;
+    div[data-testid="stAppViewContainer"] div[data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked) > div:first-child,
+    div[data-testid="stAppViewContainer"] div[data-testid="stRadio"] label[data-baseweb="radio"][aria-checked="true"] > div:first-child {
+        background-color: #3B82F6 !important;
+        border-color: #3B82F6 !important;
+    }
+    div[data-testid="stAppViewContainer"] div[data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked) > div:first-child > div,
+    div[data-testid="stAppViewContainer"] div[data-testid="stRadio"] label[data-baseweb="radio"][aria-checked="true"] > div:first-child > div {
+        background-color: #FFFFFF !important;
     }
 
     .slot-card {
@@ -126,73 +129,74 @@ CUSTOM_CSS = """
         color: #F3F4F6;
     }
 
-    /* Eingabefelder, Datumsfelder & Selectboxen (Blauer Fokus statt Rot) */
-    div[data-baseweb="input"],
-    div[data-baseweb="base-input"],
-    div[data-baseweb="textarea"],
-    div[data-baseweb="select"] > div {
+    /* Eingabefelder in allen Masken (Aktuelle Ziele, Warum, Maßnahmen, Datum): Blau statt Rot */
+    div[data-testid="stAppViewContainer"] div[data-baseweb="input"],
+    div[data-testid="stAppViewContainer"] div[data-baseweb="base-input"],
+    div[data-testid="stAppViewContainer"] div[data-baseweb="textarea"],
+    div[data-testid="stAppViewContainer"] div[data-baseweb="select"] > div {
         background-color: #1E2025 !important;
         border: 1px solid #2E323B !important;
         border-radius: 10px !important;
+        box-shadow: none !important;
+        outline: none !important;
         transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
-    div[data-baseweb="input"]:focus-within,
-    div[data-baseweb="base-input"]:focus-within,
-    div[data-baseweb="textarea"]:focus-within,
-    div[data-baseweb="select"] > div:focus-within {
+    div[data-testid="stAppViewContainer"] div[data-baseweb="input"]:focus-within,
+    div[data-testid="stAppViewContainer"] div[data-baseweb="base-input"]:focus-within,
+    div[data-testid="stAppViewContainer"] div[data-baseweb="textarea"]:focus-within,
+    div[data-testid="stAppViewContainer"] div[data-baseweb="select"] > div:focus-within,
+    div[data-testid="stAppViewContainer"] div[data-testid="stTextInput"] > div > div:focus-within,
+    div[data-testid="stAppViewContainer"] div[data-testid="stDateInput"] > div > div:focus-within {
         border-color: #3B82F6 !important;
         box-shadow: 0 0 0 1px #3B82F6 !important;
+        outline: none !important;
     }
-    .stTextInput > div > div > input,
-    .stTextArea > div > div > textarea,
-    .stDateInput input {
+    div[data-testid="stAppViewContainer"] .stTextInput input,
+    div[data-testid="stAppViewContainer"] .stTextArea textarea,
+    div[data-testid="stAppViewContainer"] .stDateInput input {
         background-color: #1E2025 !important;
         color: #F3F4F6 !important;
-    }
-    .stTextInput > div > div > input:focus,
-    .stTextArea > div > div > textarea:focus,
-    .stDateInput input:focus {
-        border-color: #3B82F6 !important;
         box-shadow: none !important;
+        outline: none !important;
     }
 
-    /* Schieberegler (Slider-Punkt, Balken & Wert in Blau statt Rot) */
-    div[data-testid="stSlider"] [role="slider"] {
+    /* Schieberegler in Blau */
+    div[data-testid="stAppViewContainer"] div[data-testid="stSlider"] [role="slider"] {
         background-color: #3B82F6 !important;
         border: 2px solid #93C5FD !important;
         box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25) !important;
     }
-    div[data-testid="stSlider"] [data-testid="stSliderThumbValue"] {
+    div[data-testid="stAppViewContainer"] div[data-testid="stSlider"] [data-testid="stSliderThumbValue"] {
         color: #60A5FA !important;
     }
-    div[data-baseweb="slider"] > div > div > div:first-child {
+    div[data-testid="stAppViewContainer"] div[data-baseweb="slider"] > div > div > div:first-child {
         background-color: #3B82F6 !important;
     }
 
-    /* Buttons (Hover & Fokus in Blau statt Rot) */
-    .stButton > button,
-    .stFormSubmitButton > button,
-    .stDownloadButton > button {
-        background-color: #262930;
-        color: #F3F4F6;
-        border: 1px solid #353A45;
-        border-radius: 8px;
+    /* Buttons in Blau */
+    div[data-testid="stAppViewContainer"] .stButton > button,
+    div[data-testid="stAppViewContainer"] .stFormSubmitButton > button,
+    div[data-testid="stAppViewContainer"] .stDownloadButton > button {
+        background-color: #262930 !important;
+        color: #F3F4F6 !important;
+        border: 1px solid #353A45 !important;
+        border-radius: 8px !important;
         font-weight: 500;
         transition: all 0.15s ease;
     }
-    .stButton > button:hover,
-    .stFormSubmitButton > button:hover,
-    .stDownloadButton > button:hover {
-        background-color: rgba(59, 130, 246, 0.18);
+    div[data-testid="stAppViewContainer"] .stButton > button:hover,
+    div[data-testid="stAppViewContainer"] .stFormSubmitButton > button:hover,
+    div[data-testid="stAppViewContainer"] .stDownloadButton > button:hover {
+        background-color: rgba(59, 130, 246, 0.18) !important;
         border-color: #3B82F6 !important;
         color: #FFFFFF !important;
     }
-    .stButton > button:focus,
-    .stButton > button:active,
-    .stFormSubmitButton > button:focus,
-    .stFormSubmitButton > button:active,
-    .stDownloadButton > button:focus,
-    .stDownloadButton > button:active {
+    div[data-testid="stAppViewContainer"] .stButton > button:focus,
+    div[data-testid="stAppViewContainer"] .stButton > button:active,
+    div[data-testid="stAppViewContainer"] .stFormSubmitButton > button:focus,
+    div[data-testid="stAppViewContainer"] .stFormSubmitButton > button:active,
+    div[data-testid="stAppViewContainer"] .stDownloadButton > button:focus,
+    div[data-testid="stAppViewContainer"] .stDownloadButton > button:active {
         border-color: #3B82F6 !important;
         box-shadow: 0 0 0 1px #3B82F6 !important;
         color: #FFFFFF !important;
