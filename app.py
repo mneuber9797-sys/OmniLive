@@ -1,7 +1,7 @@
 import hmac
 import json
 import os
-import time as _time
+import re
 from datetime import datetime, date, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -240,7 +240,7 @@ def call_calendar_script(payload: dict) -> dict:
         return {"error": "Bitte hinterlege `CALENDAR_SCRIPT_URL` in `st.secrets`."}
     payload["secret"] = str(st.secrets.get("APP_PASSWORD", "OmniLex"))
     try:
-        resp = requests.post(script_url, json=payload, timeout=20)
+        resp = requests.post(script_url, json=payload, timeout=12)
         resp.raise_for_status()
         return resp.json()
     except Exception as exc:
@@ -402,14 +402,144 @@ def check_collision(all_events: list[dict], start_dt: datetime, end_dt: datetime
 
 
 # ---------------------------------------------------------------------------
-# GEMINI NATURAL LANGUAGE PARSER (WITH AUTOMATIC 503 RETRY)
+# FAST LOCAL FALLBACK PARSER + GEMINI PARSER WITH MODEL FALLBACK
 # ---------------------------------------------------------------------------
+def local_fallback_parser(user_input: str, now: datetime) -> dict | None:
+    text = user_input.strip()
+    lower = text.lower()
+
+    # Dauer extrahieren (z.B. "70 Min", "1.5 Std", Standard 60 Min)
+    duration_min = 60
+    dur_min_match = re.search(r"(\d+)\s*(?:min|minuten)\b", lower)
+    dur_hr_match = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:std|stunde|stunden)\b", lower)
+    if dur_min_match:
+        duration_min = int(dur_min_match.group(1))
+    elif dur_hr_match:
+        duration_min = int(float(dur_hr_match.group(1).replace(",", ".")) * 60)
+
+    # Datum extrahieren
+    target_date = None
+    if "übermorgen" in lower:
+        target_date = (now + timedelta(days=2)).date()
+    elif "morgen" in lower:
+        target_date = (now + timedelta(days=1)).date()
+    elif "heute" in lower:
+        target_date = now.date()
+    else:
+        date_match = re.search(r"\b(\d{1,2})\.(\d{1,2})\.(?:(\d{2,4}))?\b|\b(\d{1,2})\.(\d{1,2})\b", text)
+        if date_match:
+            if date_match.group(1):
+                day_val = int(date_match.group(1))
+                mon_val = int(date_match.group(2))
+                yr_raw = date_match.group(3)
+            else:
+                day_val = int(date_match.group(4))
+                mon_val = int(date_match.group(5))
+                yr_raw = None
+            yr_val = now.year
+            if yr_raw:
+                yr_val = int(yr_raw) if len(yr_raw) == 4 else 2000 + int(yr_raw)
+            try:
+                candidate_d = date(yr_val, mon_val, day_val)
+                if not yr_raw and candidate_d < (now.date() - timedelta(days=30)):
+                    candidate_d = date(yr_val + 1, mon_val, day_val)
+                target_date = candidate_d
+            except ValueError:
+                target_date = None
+
+    # Uhrzeit extrahieren (z.B. "15:30", "15.30", "10 Uhr")
+    target_time = None
+    time_match = re.search(r"\b([01]?\d|2[0-3])[:.]([0-5]\d)\b|\b([01]?\d|2[0-3])\s*uhr\b", lower)
+    if time_match:
+        if time_match.group(1) is not None:
+            target_time = time(int(time_match.group(1)), int(time_match.group(2)))
+        else:
+            target_time = time(int(time_match.group(3)), 0)
+
+    # Titel bereinigen
+    cleaned = re.sub(r"^(?:wann\??|dann\??|trage|erstelle|buche)\s*", "", text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b\d{1,2}\.\d{1,2}\.(?:\d{2,4})?\b|\b\d{1,2}\.\d{1,2}\b", "", cleaned)
+    cleaned = re.sub(r"\b(?:[01]?\d|2[0-3])[:.][0-5]\d\b|\b(?:[01]?\d|2[0-3])\s*uhr\b", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b\d+\s*(?:min|minuten)\b|\b\d+(?:[.,]\d+)?\s*(?:std|stunde|stunden)\b", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:heute|morgen|übermorgen|diese woche|nächste woche|am|um|für|ein|bitte)\b", "", cleaned, flags=re.IGNORECASE)
+    title = re.sub(r"\s+", " ", cleaned).strip(" ,.-:!?") or "Termin"
+
+    if lower.startswith("wann"):
+        if target_date:
+            s_start = datetime.combine(target_date, time(0, 0), tzinfo=TZ)
+            if s_start < now:
+                s_start = now
+            s_end = datetime.combine(target_date, time(23, 59), tzinfo=TZ)
+        elif "nächste woche" in lower:
+            days_until_mon = (7 - now.weekday()) % 7 or 7
+            next_mon = (now + timedelta(days=days_until_mon)).date()
+            s_start = datetime.combine(next_mon, time(0, 0), tzinfo=TZ)
+            s_end = datetime.combine(next_mon + timedelta(days=6), time(23, 59), tzinfo=TZ)
+        else:
+            s_start = now
+            s_end = now + timedelta(days=7)
+        return {
+            "intent": "wann",
+            "title": title,
+            "duration_minutes": duration_min,
+            "search_start_iso": s_start.isoformat(),
+            "search_end_iso": s_end.isoformat(),
+        }
+
+    if lower.startswith("dann") and target_date and target_time:
+        t_start = datetime.combine(target_date, target_time, tzinfo=TZ)
+        t_end = t_start + timedelta(minutes=duration_min)
+        return {
+            "intent": "dann",
+            "title": title,
+            "duration_minutes": duration_min,
+            "target_start_iso": t_start.isoformat(),
+            "target_end_iso": t_end.isoformat(),
+        }
+
+    if any(k in lower for k in ["trage", "erstelle", "buche"]) and target_date and target_time:
+        t_start = datetime.combine(target_date, target_time, tzinfo=TZ)
+        t_end = t_start + timedelta(minutes=duration_min)
+        return {
+            "intent": "create",
+            "title": title,
+            "duration_minutes": duration_min,
+            "target_start_iso": t_start.isoformat(),
+            "target_end_iso": t_end.isoformat(),
+        }
+
+    return None
+
+
+def get_candidate_gemini_models(client) -> list[str]:
+    if "gemini_models_cache" in st.session_state:
+        return st.session_state["gemini_models_cache"]
+
+    preferred = ["gemini-3.8-flash"]
+    try:
+        discovered = []
+        for m in client.models.list():
+            name = getattr(m, "name", "")
+            short = name.replace("models/", "")
+            methods = getattr(m, "supported_actions", None) or getattr(m, "supported_generation_methods", None) or []
+            if "flash" in short and "2.5-flash" not in short and "3.8-flash" != short:
+                if not methods or "generateContent" in methods:
+                    discovered.append(short)
+        preferred.extend(discovered[:2])
+    except Exception:
+        pass
+
+    st.session_state["gemini_models_cache"] = preferred
+    return preferred
+
+
 def parse_calendar_command_with_gemini(user_input: str, upcoming_events: list[dict]) -> dict:
+    now = datetime.now(TZ)
     client = get_gemini_client()
     if client is None:
-        return {"error": "Bitte hinterlege `GEMINI_API_KEY` in `st.secrets`."}
+        fallback = local_fallback_parser(user_input, now)
+        return fallback if fallback else {"error": "Bitte hinterlege `GEMINI_API_KEY` in `st.secrets`."}
 
-    now = datetime.now(TZ)
     tz_offset = now.strftime("%z")
     tz_formatted = f"{tz_offset[:3]}:{tz_offset[3:]}" if len(tz_offset) == 5 else "+01:00"
 
@@ -420,7 +550,7 @@ def parse_calendar_command_with_gemini(user_input: str, upcoming_events: list[di
             "start": ev["start"].isoformat(),
             "end": ev["end"].isoformat(),
         }
-        for ev in upcoming_events[:60]
+        for ev in upcoming_events[:50]
     ]
 
     prompt = f"""
@@ -455,10 +585,10 @@ Regeln:
 6. Bei allgemeinen Fragen zum Kalender: intent = "info".
 """
     last_err = None
-    for attempt in range(1, 4):
+    for model_name in get_candidate_gemini_models(client):
         try:
             response = client.models.generate_content(
-                model="gemini-3.8-flash",
+                model=model_name,
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
@@ -468,11 +598,11 @@ Regeln:
             return json.loads(response.text)
         except Exception as exc:
             last_err = exc
-            err_str = str(exc)
-            if ("503" in err_str or "UNAVAILABLE" in err_str) and attempt < 3:
-                _time.sleep(attempt * 2)
-                continue
-            break
+            continue
+
+    fallback = local_fallback_parser(user_input, now)
+    if fallback:
+        return fallback
 
     return {"error": f"Gemini-Fehler: {last_err}"}
 
